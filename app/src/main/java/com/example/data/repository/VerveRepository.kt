@@ -5,6 +5,7 @@ import com.example.data.local.AuditLogDao
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.CartDao
 import com.example.data.local.CartItemEntity
+import com.example.data.local.LegalPolicies
 import com.example.data.local.OrderDao
 import com.example.data.local.OrderEntity
 import com.example.data.local.OrderTimelineEntity
@@ -122,10 +123,30 @@ class VerveRepository(
     val recommendationsFlow: Flow<List<RecommendedProduct>> = combine(
         productDao.observeAllProducts(),
         activityDao.observeRecentActivity(),
-        cartDao.observeCartItems()
-    ) { products, activities, cart ->
+        cartDao.observeCartItems(),
+        settingsFlow
+    ) { products, activities, cart, settings ->
         val cartIds = cart.map { it.productId }.toSet()
-        RecommendationEngine.rankPersonalized(products, activities, cartIds)
+        if (settings.personalizedRecommendationsEnabled) {
+            RecommendationEngine.rankPersonalized(products, activities, cartIds)
+        } else {
+            products.filter { it.isFeatured }.take(4).map { prod ->
+                RecommendedProduct(product = prod, matchScore = 90, reason = "Featured Pick")
+            }
+        }
+    }
+
+    val recentlyViewedProductsFlow: Flow<List<ProductEntity>> = combine(
+        activityDao.observeRecentActivity(),
+        productDao.observeAllProducts()
+    ) { activities, products ->
+        val map = products.associateBy { it.id }
+        activities
+            .filter { it.actionType == "VIEW" }
+            .map { it.productId }
+            .distinct()
+            .take(8)
+            .mapNotNull { map[it] }
     }
 
     fun observeCurrentUser(userId: String?): Flow<UserEntity?> {
@@ -611,12 +632,14 @@ class VerveRepository(
         }
 
         val subtotal = cartLines.sumOf { it.product.price * it.cartItem.quantity }
-        val discountRate = when (promoCode.trim().uppercase()) {
-            "VERVE15" -> 0.15
-            "WELCOME10" -> 0.10
+        val upperPromo = promoCode.trim().uppercase()
+        val isLoyalRedeem = upperPromo == "LOYAL10" && user.loyaltyPoints >= 500
+        val discountAmount = when {
+            isLoyalRedeem -> 10.0.coerceAtMost(subtotal)
+            upperPromo == "VERVE15" -> (subtotal * 0.15).coerceIn(0.0, subtotal)
+            upperPromo == "WELCOME10" -> (subtotal * 0.10).coerceIn(0.0, subtotal)
             else -> 0.0
         }
-        val discountAmount = (subtotal * discountRate).coerceIn(0.0, subtotal)
         val shippingFee = when (deliverySpeed) {
             "Same-Day Courier" -> 24.0
             "Express Air" -> if (subtotal >= 200.0) 0.0 else 14.0
@@ -772,10 +795,16 @@ class VerveRepository(
         }
         cartDao.clearCart()
 
+        // Update member loyalty points (10 pts per $1 spent; deduct 500 if LOYAL10 redeemed)
+        val earnedPoints = (total * 10.0).toInt().coerceAtLeast(10)
+        val deductedPoints = if (isLoyalRedeem) 500 else 0
+        val updatedPoints = (user.loyaltyPoints - deductedPoints + earnedPoints).coerceAtLeast(0)
+        userDao.updateLoyaltyPoints(user.id, updatedPoints)
+
         if (settings.pushShipmentsEnabled) {
             notifications.sendShipmentNotification(
                 title = "Order $orderNum Authorized",
-                body = "Paid $${"%.2f".format(total)} via $paymentBrand •••• $paymentLast4. Queued for approval."
+                body = "Paid $${"%.2f".format(total)} via $paymentBrand •••• $paymentLast4 (+$earnedPoints pts)."
             )
         }
         return Result.success(order)
@@ -1224,10 +1253,15 @@ class VerveRepository(
         email: String,
         password: String,
         registerAsMerchant: Boolean = false,
-        storeName: String = ""
+        storeName: String = "",
+        acceptedLegal: Boolean = false,
+        marketingOptIn: Boolean = false
     ): AuthResult {
         val cleanEmail = email.trim().lowercase()
         val cleanName = fullName.trim()
+        if (!acceptedLegal) {
+            return AuthResult.Error("You must accept the Privacy Policy and Terms of Service to register")
+        }
         if (cleanName.length < 2) return AuthResult.Error("Enter your full name")
         if (!cleanEmail.contains("@") || !cleanEmail.contains(".")) {
             return AuthResult.Error("Enter a valid email address")
@@ -1240,6 +1274,7 @@ class VerveRepository(
             return AuthResult.Error("An account already exists with this email")
         }
 
+        val now = System.currentTimeMillis()
         // Security: self-registration NEVER grants ADMIN role; only CUSTOMER or MERCHANT
         val newUser = UserEntity(
             id = "usr_${UUID.randomUUID().toString().take(8)}",
@@ -1247,9 +1282,22 @@ class VerveRepository(
             email = cleanEmail,
             passwordHash = hashPassword(password),
             role = if (registerAsMerchant) "MERCHANT" else "CUSTOMER",
-            tier = if (registerAsMerchant) "STARTER STORE" else "VERVE MEMBER"
+            tier = if (registerAsMerchant) "STARTER STORE" else "VERVE MEMBER",
+            loyaltyPoints = 250,
+            acceptedTermsVersion = LegalPolicies.TERMS_VERSION,
+            acceptedPrivacyVersion = LegalPolicies.PRIVACY_VERSION,
+            consentAcceptedAt = now,
+            marketingOptIn = marketingOptIn
         )
         userDao.upsertUser(newUser)
+        auditLogDao.insert(
+            AuditLogEntity(
+                actorUserId = newUser.id,
+                action = "LEGAL_CONSENT_ACCEPTED",
+                targetId = newUser.email,
+                details = "Accepted Privacy v${LegalPolicies.PRIVACY_VERSION} & Terms v${LegalPolicies.TERMS_VERSION}"
+            )
+        )
         val finalUser = if (registerAsMerchant) {
             val tenant = provisionInitialTenantForUser(newUser, storeName.trim())
             userDao.getUserById(newUser.id) ?: newUser.copy(tenantId = tenant.id)
@@ -1258,6 +1306,28 @@ class VerveRepository(
         }
         prefs.setLoggedInUserId(finalUser.id)
         return AuthResult.Success(finalUser)
+    }
+
+    suspend fun acceptLegalConsent(marketingOptIn: Boolean): Result<Unit> {
+        val settings = settingsFlow.first()
+        val uid = settings.loggedInUserId ?: return Result.success(Unit)
+        val now = System.currentTimeMillis()
+        userDao.updateLegalConsent(
+            userId = uid,
+            termsVer = LegalPolicies.TERMS_VERSION,
+            privacyVer = LegalPolicies.PRIVACY_VERSION,
+            acceptedAt = now,
+            marketingOptIn = marketingOptIn
+        )
+        auditLogDao.insert(
+            AuditLogEntity(
+                actorUserId = uid,
+                action = "LEGAL_CONSENT_UPDATED",
+                targetId = uid,
+                details = "Confirmed Privacy v${LegalPolicies.PRIVACY_VERSION} & Terms v${LegalPolicies.TERMS_VERSION} (marketing=$marketingOptIn)"
+            )
+        )
+        return Result.success(Unit)
     }
 
     suspend fun requestPasswordReset(email: String): PasswordResetTokenResult {
@@ -1306,6 +1376,7 @@ class VerveRepository(
     suspend fun setPushShipments(enabled: Boolean) = prefs.setPushShipmentsEnabled(enabled)
     suspend fun setPriceDrops(enabled: Boolean) = prefs.setPriceDropAlertsEnabled(enabled)
     suspend fun setBiometricCheckout(enabled: Boolean) = prefs.setBiometricCheckoutEnabled(enabled)
+    suspend fun setPersonalizedRecommendations(enabled: Boolean) = prefs.setPersonalizedRecommendationsEnabled(enabled)
     suspend fun setCurrency(code: String) = prefs.setCurrencyCode(code)
 
     fun connectTelemetry(baseUrl: String) {

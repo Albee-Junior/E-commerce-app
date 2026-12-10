@@ -20,6 +20,7 @@ import com.example.data.repository.VerveRepository
 import com.example.domain.NotificationHelper
 import com.example.domain.RecommendationEngine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -43,12 +44,14 @@ class VerveEngineRobolectricTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        val prefs = PreferencesManager(context)
+        runBlocking { prefs.setLoggedInUserId("user_demo_01") }
         db = Room.inMemoryDatabaseBuilder(context, VerveDatabase::class.java)
             .allowMainThreadQueries()
             .build()
         repository = VerveRepository(
             db = db,
-            prefs = PreferencesManager(context),
+            prefs = prefs,
             stripeClient = StripePaymentClient(),
             socketClient = TrackingSocketClient(),
             notifications = NotificationHelper(context)
@@ -57,6 +60,7 @@ class VerveEngineRobolectricTest {
 
     @After
     fun tearDown() {
+        runBlocking { PreferencesManager(context).setLoggedInUserId("user_demo_01") }
         db.close()
     }
 
@@ -112,7 +116,12 @@ class VerveEngineRobolectricTest {
     fun `auth signup login password reset mobile money checkout and admin approval flow`() = runTest {
         repository.ensureSeeded()
 
-        val signUp = repository.signUp("Jordan Lee", "jordan@verve.shop", "Secure99!")
+        val signUp = repository.signUp(
+            fullName = "Jordan Lee",
+            email = "jordan@verve.shop",
+            password = "Secure99!",
+            acceptedLegal = true
+        )
         assertTrue(signUp is AuthResult.Success)
         val login = repository.login("jordan@verve.shop", "Secure99!")
         assertTrue(login is AuthResult.Success)
@@ -165,7 +174,8 @@ class VerveEngineRobolectricTest {
             email = "kai@studiok.shop",
             password = "MerchantPass99!",
             registerAsMerchant = true,
-            storeName = "Atelier Kai"
+            storeName = "Atelier Kai",
+            acceptedLegal = true
         )
         assertTrue(merchantRes is AuthResult.Success)
         val merchant = (merchantRes as AuthResult.Success).user
@@ -208,7 +218,13 @@ class VerveEngineRobolectricTest {
         repository.ensureSeeded()
 
         // PoC 1: Self-signup cannot create an ADMIN account
-        val signup = repository.signUp("Attacker", "attacker@evil.test", "Attack2026!", registerAsMerchant = false)
+        val signup = repository.signUp(
+            fullName = "Attacker",
+            email = "attacker@evil.test",
+            password = "Attack2026!",
+            registerAsMerchant = false,
+            acceptedLegal = true
+        )
         assertTrue(signup is AuthResult.Success)
         assertNotEquals("ADMIN", (signup as AuthResult.Success).user.role)
         assertEquals("CUSTOMER", signup.user.role)
@@ -227,7 +243,14 @@ class VerveEngineRobolectricTest {
         assertTrue(unauthSuspend.exceptionOrNull() is SecurityException)
 
         // PoC 3: Cross-tenant IDOR attack (Merchant A attempting to add/restock SKU in Merchant B's tenant)
-        repository.signUp("Rival Merchant", "rival@store.test", "RivalPass99!", registerAsMerchant = true, storeName = "Rival Store")
+        repository.signUp(
+            fullName = "Rival Merchant",
+            email = "rival@store.test",
+            password = "RivalPass99!",
+            registerAsMerchant = true,
+            storeName = "Rival Store",
+            acceptedLegal = true
+        )
         val idorAdd = repository.addMerchantProduct("tenant_studio_kuro", "Malicious SKU", "Audio", 1.0, 1, "IDOR")
         assertTrue(idorAdd.isFailure)
         assertTrue(idorAdd.exceptionOrNull() is SecurityException)
@@ -273,5 +296,67 @@ class VerveEngineRobolectricTest {
             com.example.data.remote.SocketConnectionState.LOCAL_FALLBACK,
             socketClient.connectionState.value
         )
+    }
+
+    @Test
+    fun `signup enforces privacy policy and terms acceptance and saves consent preferences`() = runTest {
+        repository.ensureSeeded()
+
+        val blocked = repository.signUp(
+            fullName = "Taylor Reed",
+            email = "taylor@verve.shop",
+            password = "Taylor2026!",
+            acceptedLegal = false
+        )
+        assertTrue(blocked is AuthResult.Error)
+
+        val accepted = repository.signUp(
+            fullName = "Taylor Reed",
+            email = "taylor@verve.shop",
+            password = "Taylor2026!",
+            acceptedLegal = true,
+            marketingOptIn = true
+        )
+        assertTrue(accepted is AuthResult.Success)
+        val user = (accepted as AuthResult.Success).user
+        assertEquals("2026.1", user.acceptedTermsVersion)
+        assertEquals("2026.1", user.acceptedPrivacyVersion)
+        assertTrue(user.marketingOptIn)
+        assertEquals(250, user.loyaltyPoints)
+
+        val consentUpdate = repository.acceptLegalConsent(marketingOptIn = false)
+        assertTrue(consentUpdate.isSuccess)
+        val updatedUser = db.userDao().getUserById(user.id)!!
+        assertFalse(updatedUser.marketingOptIn)
+    }
+
+    @Test
+    fun `loyalty points redeem LOYAL10 for $10 off and earn points after checkout`() = runTest {
+        repository.ensureSeeded()
+        assertTrue(repository.login("alex.morgan@verve.shop", "Verve2026!") is AuthResult.Success)
+        val uid = repository.settingsFlow.first().loggedInUserId!!
+        val demoBefore = db.userDao().getUserById(uid)!!
+        assertEquals(650, demoBefore.loyaltyPoints)
+
+        val lamp = SeedCatalog.products.first { it.id == "prod_aura_anc" }
+        repository.addToCart(lamp, "Obsidian", "One Size", 1)
+
+        val orderRes = repository.placeOrder(
+            shippingAddress = "418 Mercer St, New York, NY 10013",
+            deliverySpeed = "Express Air",
+            promoCode = "LOYAL10",
+            paymentMethod = PaymentMethodType.STRIPE_CARD,
+            cardInput = StripeCardInput("", "", "", ""),
+            useSavedCard = true,
+            mobileMoneyInput = null
+        )
+        assertTrue(orderRes.isSuccess)
+        val order = orderRes.getOrThrow()
+        assertEquals(10.0, order.discountAmount, 0.01)
+        assertEquals(lamp.price - 10.0, order.totalAmount, 0.01)
+
+        val demoAfter = db.userDao().getUserById(demoBefore.id)!!
+        val expectedEarned = (order.totalAmount * 10.0).toInt()
+        assertEquals(650 - 500 + expectedEarned, demoAfter.loyaltyPoints)
     }
 }

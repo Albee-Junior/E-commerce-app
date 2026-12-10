@@ -45,6 +45,13 @@ enum class CatalogSort(val label: String) {
     TOP_RATED("Top Rated")
 }
 
+enum class PriceRangeFilter(val label: String) {
+    ALL("Any Price"),
+    UNDER_150("Under $150"),
+    MID_150_350("$150–$350"),
+    LUXURY_350_PLUS("$350+")
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class VerveViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -89,6 +96,9 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
     val recommendations: StateFlow<List<RecommendedProduct>> = repository.recommendationsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val recentlyViewedProducts: StateFlow<List<ProductEntity>> = repository.recentlyViewedProductsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val cartLines: StateFlow<List<CartLineItem>> = repository.cartItemsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -107,6 +117,12 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedCategory = MutableStateFlow("All")
     val selectedCategory: StateFlow<String> = _selectedCategory.asStateFlow()
 
+    private val _selectedTenantFilter = MutableStateFlow("ALL")
+    val selectedTenantFilter: StateFlow<String> = _selectedTenantFilter.asStateFlow()
+
+    private val _selectedPriceRange = MutableStateFlow(PriceRangeFilter.ALL)
+    val selectedPriceRange: StateFlow<PriceRangeFilter> = _selectedPriceRange.asStateFlow()
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -118,6 +134,9 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _promoDiscountRate = MutableStateFlow(0.0)
     val promoDiscountRate: StateFlow<Double> = _promoDiscountRate.asStateFlow()
+
+    private val _pendingLegalConsent = MutableStateFlow(false)
+    val pendingLegalConsent: StateFlow<Boolean> = _pendingLegalConsent.asStateFlow()
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -149,12 +168,24 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
         _selectedCategory.value = category
     }
 
+    fun setTenantFilter(tenantId: String) {
+        _selectedTenantFilter.value = tenantId
+    }
+
+    fun setPriceRange(range: PriceRangeFilter) {
+        _selectedPriceRange.value = range
+    }
+
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
     }
 
     fun setSortOption(sort: CatalogSort) {
         _sortOption.value = sort
+    }
+
+    fun setPendingLegalConsent(accepted: Boolean) {
+        _pendingLegalConsent.value = accepted
     }
 
     fun observeProduct(productId: String): Flow<ProductEntity?> = repository.observeProduct(productId)
@@ -251,8 +282,18 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
                 _promoDiscountRate.value = 0.10
                 _snackbarMessage.value = "WELCOME10 applied: 10% off your bag"
             }
+            "LOYAL10" -> {
+                val pts = currentUser.value?.loyaltyPoints ?: 0
+                if (pts >= 500) {
+                    _appliedPromoCode.value = clean
+                    _promoDiscountRate.value = 0.05
+                    _snackbarMessage.value = "LOYAL10 unlocked ($pts pts): $10 loyalty credit applied at checkout"
+                } else {
+                    _snackbarMessage.value = "Need 500 loyalty points to redeem LOYAL10 (current: $pts)"
+                }
+            }
             else -> {
-                _snackbarMessage.value = "Invalid code. Try VERVE15 or WELCOME10"
+                _snackbarMessage.value = "Invalid code. Try VERVE15, WELCOME10, or LOYAL10"
             }
         }
     }
@@ -426,12 +467,23 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
         password: String,
         registerAsMerchant: Boolean = false,
         storeName: String = "",
+        acceptedLegal: Boolean = false,
+        marketingOptIn: Boolean = false,
         onSuccess: () -> Unit
     ) {
         viewModelScope.launch {
             _authError.value = null
-            when (val res = repository.signUp(fullName, email, password, registerAsMerchant, storeName)) {
+            when (val res = repository.signUp(
+                fullName = fullName,
+                email = email,
+                password = password,
+                registerAsMerchant = registerAsMerchant,
+                storeName = storeName,
+                acceptedLegal = acceptedLegal,
+                marketingOptIn = marketingOptIn
+            )) {
                 is AuthResult.Success -> {
+                    _pendingLegalConsent.value = false
                     _snackbarMessage.value = if (registerAsMerchant) {
                         "Store '$storeName' created with Starter inventory!"
                     } else {
@@ -441,6 +493,15 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is AuthResult.Error -> _authError.value = res.message
             }
+        }
+    }
+
+    fun confirmLegalPolicies(marketingOptIn: Boolean, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            _pendingLegalConsent.value = true
+            repository.acceptLegalConsent(marketingOptIn)
+            _snackbarMessage.value = "Privacy Policy & Terms preferences saved"
+            onDone()
         }
     }
 
@@ -506,6 +567,10 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setBiometricCheckout(enabled: Boolean) {
         viewModelScope.launch { repository.setBiometricCheckout(enabled) }
+    }
+
+    fun setPersonalizedRecommendations(enabled: Boolean) {
+        viewModelScope.launch { repository.setPersonalizedRecommendations(enabled) }
     }
 
     fun setCurrency(code: String) {

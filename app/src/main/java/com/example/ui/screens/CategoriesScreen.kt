@@ -38,18 +38,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ProductEntity
+import com.example.data.local.TenantEntity
 import com.example.ui.CatalogSort
+import com.example.ui.PriceRangeFilter
 import com.example.ui.components.ProductCard
 
 @Composable
 fun CategoriesScreen(
     products: List<ProductEntity>,
+    tenants: List<TenantEntity>,
     selectedCategory: String,
+    selectedTenantId: String,
+    selectedPriceRange: PriceRangeFilter,
     searchQuery: String,
     sortOption: CatalogSort,
     wishlistIds: Set<String>,
     currencyCode: String,
     onCategorySelected: (String) -> Unit,
+    onTenantSelected: (String) -> Unit,
+    onPriceRangeSelected: (PriceRangeFilter) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSortChange: (CatalogSort) -> Unit,
     onProductClick: (String) -> Unit,
@@ -60,17 +67,27 @@ fun CategoriesScreen(
     val categories = remember(products) {
         listOf("All") + products.map { it.category }.distinct()
     }
+    val activeTenants = remember(tenants) {
+        tenants.filter { it.status == "ACTIVE" }
+    }
 
-    val filtered = remember(products, selectedCategory, searchQuery, sortOption) {
+    val filtered = remember(products, selectedCategory, selectedTenantId, selectedPriceRange, searchQuery, sortOption) {
         val base = products.filter { product ->
             val catMatch = selectedCategory == "All" || product.category.equals(selectedCategory, ignoreCase = true)
+            val tenantMatch = selectedTenantId == "ALL" || product.tenantId == selectedTenantId
+            val priceMatch = when (selectedPriceRange) {
+                PriceRangeFilter.ALL -> true
+                PriceRangeFilter.UNDER_150 -> product.price < 150.0
+                PriceRangeFilter.MID_150_350 -> product.price in 150.0..350.0
+                PriceRangeFilter.LUXURY_350_PLUS -> product.price > 350.0
+            }
             val q = searchQuery.trim().lowercase()
             val queryMatch = q.isEmpty() ||
                 product.name.lowercase().contains(q) ||
                 product.brand.lowercase().contains(q) ||
                 product.category.lowercase().contains(q) ||
                 product.tagsCsv.lowercase().contains(q)
-            catMatch && queryMatch
+            catMatch && tenantMatch && priceMatch && queryMatch
         }
         when (sortOption) {
             CatalogSort.RECOMMENDED -> base.sortedByDescending { it.isFeatured }
@@ -178,6 +195,48 @@ fun CategoriesScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
+                }
+            }
+        }
+
+        if (activeTenants.size > 1) {
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = selectedTenantId == "ALL",
+                            onClick = { onTenantSelected("ALL") },
+                            label = { Text("All Stores") },
+                            modifier = Modifier.testTag("store_filter_all")
+                        )
+                    }
+                    items(activeTenants, key = { it.id }) { tenant ->
+                        FilterChip(
+                            selected = selectedTenantId == tenant.id,
+                            onClick = { onTenantSelected(tenant.id) },
+                            label = { Text(tenant.storeName) },
+                            modifier = Modifier.testTag("store_filter_${tenant.id}")
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(PriceRangeFilter.entries) { range ->
+                    FilterChip(
+                        selected = selectedPriceRange == range,
+                        onClick = { onPriceRangeSelected(range) },
+                        label = { Text(range.label) },
+                        modifier = Modifier.testTag("price_filter_${range.name}")
+                    )
                 }
             }
         }

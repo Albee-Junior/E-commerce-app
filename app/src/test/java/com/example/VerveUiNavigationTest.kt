@@ -3,6 +3,7 @@ package com.example
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -54,10 +55,28 @@ class VerveUiNavigationTest {
     fun `profile opens merchant dashboard for signed in user`() {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_profile").performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("profile_lazy_column").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("profile_lazy_column").performScrollToNode(hasTestTag("profile_merchant_row"))
         composeRule.onNodeWithTag("profile_merchant_row").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Launch Your Multi-Tenant Store").assertIsDisplayed()
+    }
+
+    @Test
+    fun `profile opens privacy policy and terms screen and switches tabs`() {
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_profile").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("profile_lazy_column").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("profile_lazy_column").performScrollToNode(hasTestTag("profile_legal_row"))
+        composeRule.onNodeWithTag("profile_legal_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Legal & Consent Center").assertIsDisplayed()
+        composeRule.onNodeWithTag("legal_tab_terms").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1. Acceptance of Terms").assertIsDisplayed()
     }
 }

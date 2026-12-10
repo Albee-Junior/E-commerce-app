@@ -32,6 +32,12 @@ interface UserDao {
 
     @Query("UPDATE users SET defaultCardLast4 = :last4, defaultCardBrand = :brand WHERE id = :userId")
     suspend fun updateDefaultCard(userId: String, last4: String, brand: String)
+
+    @Query("UPDATE users SET acceptedTermsVersion = :termsVer, acceptedPrivacyVersion = :privacyVer, consentAcceptedAt = :acceptedAt, marketingOptIn = :marketingOptIn WHERE id = :userId")
+    suspend fun updateLegalConsent(userId: String, termsVer: String, privacyVer: String, acceptedAt: Long, marketingOptIn: Boolean)
+
+    @Query("UPDATE users SET loyaltyPoints = :points WHERE id = :userId")
+    suspend fun updateLoyaltyPoints(userId: String, points: Int)
 }
 
 @Dao

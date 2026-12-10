@@ -12,6 +12,11 @@ data class UserEntity(
     val role: String = "CUSTOMER", // CUSTOMER, MERCHANT, ADMIN
     val tenantId: String? = null,
     val tier: String = "VERVE BLACK",
+    val loyaltyPoints: Int = 650,
+    val acceptedTermsVersion: String = LegalPolicies.TERMS_VERSION,
+    val acceptedPrivacyVersion: String = LegalPolicies.PRIVACY_VERSION,
+    val consentAcceptedAt: Long = System.currentTimeMillis(),
+    val marketingOptIn: Boolean = false,
     val savedAddress: String = "418 Mercer St, Apt 6B",
     val savedCityZip: String = "New York, NY 10013",
     val phone: String = "+1 (212) 555-0194",

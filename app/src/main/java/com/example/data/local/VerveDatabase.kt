@@ -19,7 +19,7 @@ import androidx.room.RoomDatabase
         ProductReviewEntity::class,
         AuditLogEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class VerveDatabase : RoomDatabase() {

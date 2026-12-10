@@ -3,7 +3,7 @@
 Verve uses three coordinated data stores:
 1. **PostgreSQL 16 (via Prisma ORM)** — Authoritative backend store for multi-tenant storefronts, users, inventory, orders, and audit logs (`/backend/prisma/schema.prisma`).
 2. **Redis 7** — Active JWT sessions, catalog caching, and BullMQ background job queues.
-3. **Android Room (`verve.db`, schema v3)** + **DataStore** — Offline-first local persistence on Android (`/app/src/main/java/com/example/data/local/`).
+3. **Android Room (`verve.db`, schema v4)** + **DataStore** — Offline-first local persistence on Android (`/app/src/main/java/com/example/data/local/`).
 
 ---
 
@@ -20,7 +20,7 @@ Verve uses three coordinated data stores:
 
 | Model / Table | Key Columns | Purpose |
 | --- | --- | --- |
-| `User` | `id`, `fullName`, `email` (unique), `passwordHash` (bcrypt), `role` (`CUSTOMER` \| `MERCHANT` \| `ADMIN`), `tenantId`, `tier`, `savedAddress`, `defaultCardLast4` | User identity, hashed credentials, and RBAC role |
+| `User` | `id`, `fullName`, `email` (unique), `passwordHash` (bcrypt), `role` (`CUSTOMER` \| `MERCHANT` \| `ADMIN`), `tenantId`, `tier`, `loyaltyPoints`, `acceptedTermsVersion`, `acceptedPrivacyVersion`, `consentAcceptedAt`, `marketingOptIn`, `savedAddress`, `defaultCardLast4` | User identity, legal consent records, loyalty balance, and RBAC role |
 | `Tenant` | `id`, `ownerUserId`, `storeName`, `slug` (unique), `subscriptionTier` (`STARTER` \| `PRO` \| `ENTERPRISE`), `maxSkuSlots`, `maxUnitCapacity`, `monthlyFeeUsd`, `status` (`ACTIVE` \| `SUSPENDED`) | Multi-tenant store workspace & storage limits |
 | `Product` | `id`, `tenantId`, `name`, `brand`, `category`, `price`, `originalPrice`, `rating`, `stockCount`, `tags[]` | Tenant-scoped catalog inventory |
 | `Order` | `id`, `orderNumber` (unique), `userId`, `tenantId`, `totalAmount`, `status`, `approvalStatus` (`PENDING_APPROVAL` \| `APPROVED` \| `REFUNDED`), `approvedByAdminId`, `refundReason`, `refundedAt`, `paymentMethod` (`STRIPE_CARD` \| `MOBILE_MONEY`), `paymentBrand`, `paymentLast4`, `trackingCode`, `stripePaymentIntentId` (unique), `shippingAddress` | Order ledger, payment audit, approval & refund state |
@@ -52,18 +52,18 @@ Verve uses three coordinated data stores:
 
 ---
 
-## 4. Android Room Database (`VerveDatabase`, Version 3)
+## 4. Android Room Database (`VerveDatabase`, Version 4)
 
 Defined in `/app/src/main/java/com/example/data/local/Entities.kt` and `VerveDaos.kt`:
 
-- **`users`**: Stores salted `PBKDF2WithHmacSHA256` password hashes (`<16-byte hex salt>:<hash>`), role (`CUSTOMER`, `MERCHANT`, `ADMIN`), `tenantId`, saved shipping address, and saved Stripe card metadata.
+- **`users`**: Stores salted `PBKDF2WithHmacSHA256` password hashes (`<16-byte hex salt>:<hash>`), role (`CUSTOMER`, `MERCHANT`, `ADMIN`), `tenantId`, `loyaltyPoints`, legal consent timestamps/versions (`acceptedTermsVersion`, `acceptedPrivacyVersion`, `consentAcceptedAt`, `marketingOptIn`), saved shipping address, and saved Stripe card metadata.
 - **`tenants`**: Stores each merchant storefront's `subscriptionTier`, `maxSkuSlots`, `maxUnitCapacity`, and `status`.
 - **`products`**: Tenant-scoped product catalog (`tenantId`, `stockCount`, pricing, highlights).
 - **`cart_items`**: Active shopping bag lines (`productId`, `selectedColor`, `selectedSize`, clamped `quantity`).
 - **`orders`**, **`order_timeline`**, **`support_messages`**: Order approval/refund state, payment brand (`Visa`, `MTN MoMo`, etc.), carrier telemetry stages, and concierge messages.
-- **`wishlist`**, **`user_activity`**, **`product_reviews`**: Drives `RecommendationEngine` affinity scoring and saved items.
-- **`audit_logs`**: Records `TENANT_PROVISIONED`, `SUBSCRIPTION_UPGRADED`, `TRANSACTION_APPROVED`, `TRANSACTION_REFUNDED`, `TENANT_SUSPENDED`, and `TENANT_ACTIVATED`.
-- **DataStore (`PreferencesManager`)**: Persists `loggedInUserId`, `themeMode` (`DARK` / `LIGHT` / `SYSTEM`), push alert flags, biometric toggle, and currency (`USD`, `EUR`, `GBP`).
+- **`wishlist`**, **`user_activity`**, **`product_reviews`**: Drives `RecommendationEngine` affinity scoring, Recently Viewed history, and saved items.
+- **`audit_logs`**: Records `TENANT_PROVISIONED`, `SUBSCRIPTION_UPGRADED`, `LEGAL_CONSENT_ACCEPTED`, `TRANSACTION_APPROVED`, `TRANSACTION_REFUNDED`, `TENANT_SUSPENDED`, and `TENANT_ACTIVATED`.
+- **DataStore (`PreferencesManager`)**: Persists `loggedInUserId`, `themeMode` (`DARK` / `LIGHT` / `SYSTEM`), push alert flags, personalized recommendations opt-in, biometric toggle, and currency (`USD`, `EUR`, `GBP`).
 
 ---
 

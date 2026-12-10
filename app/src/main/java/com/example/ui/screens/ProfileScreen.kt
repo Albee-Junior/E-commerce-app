@@ -24,8 +24,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Loyalty
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -70,6 +72,7 @@ fun ProfileScreen(
     onOpenOrders: () -> Unit,
     onOpenMerchantDashboard: () -> Unit,
     onOpenAdminDashboard: () -> Unit,
+    onOpenLegal: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenSignUp: () -> Unit,
     onUpdateAddress: (String, String, String) -> Unit,
@@ -217,6 +220,37 @@ fun ProfileScreen(
             }
         }
 
+        // Loyalty Rewards Balance
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Loyalty, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Verve Loyalty Points", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (user.loyaltyPoints >= 500) "Use code LOYAL10 in Bag for $10 off"
+                                else "Earn 10 pts per $1 spent (${500 - user.loyaltyPoints} pts to $10 reward)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    StatusPill(label = "${user.loyaltyPoints} PTS", color = MaterialTheme.colorScheme.tertiary)
+                }
+            }
+        }
+
         // Quick Dark/Light Mode Switch
         item {
             Card(
@@ -338,6 +372,12 @@ fun ProfileScreen(
                         title = "Order Tracking Dashboard",
                         onClick = onOpenOrders,
                         testTag = "profile_orders_row"
+                    )
+                    ProfileNavRow(
+                        icon = Icons.Filled.Gavel,
+                        title = "Privacy Policy & Terms (v${user.acceptedTermsVersion})",
+                        onClick = onOpenLegal,
+                        testTag = "profile_legal_row"
                     )
                     ProfileNavRow(
                         icon = Icons.Filled.Settings,

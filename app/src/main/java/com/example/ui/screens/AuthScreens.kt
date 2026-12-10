@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -193,17 +194,21 @@ fun LoginScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SignUpScreen(
     errorMessage: String?,
+    externalLegalAccepted: Boolean,
     onBack: () -> Unit,
+    onOpenLegal: (tab: String) -> Unit,
     onSignUp: (
         fullName: String,
         email: String,
         password: String,
         registerAsMerchant: Boolean,
-        storeName: String
+        storeName: String,
+        acceptedLegal: Boolean,
+        marketingOptIn: Boolean
     ) -> Unit,
     onNavigateLogin: () -> Unit
 ) {
@@ -213,6 +218,8 @@ fun SignUpScreen(
     var confirmPassword by remember { mutableStateOf("") }
     var registerAsMerchant by remember { mutableStateOf(false) }
     var storeName by remember { mutableStateOf("") }
+    var acceptedLegal by remember(externalLegalAccepted) { mutableStateOf(externalLegalAccepted) }
+    var marketingOptIn by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
 
     val strength = remember(password) {
@@ -355,6 +362,65 @@ fun SignUpScreen(
                 }
             }
 
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = acceptedLegal,
+                            onCheckedChange = {
+                                acceptedLegal = it
+                                if (it) localError = null
+                            },
+                            modifier = Modifier.testTag("signup_legal_checkbox")
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "I accept the Verve Privacy Policy and Terms of Service (required)",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(
+                                    onClick = { onOpenLegal("privacy") },
+                                    modifier = Modifier.testTag("signup_read_privacy_button")
+                                ) {
+                                    Text("Read Privacy Policy")
+                                }
+                                TextButton(
+                                    onClick = { onOpenLegal("terms") },
+                                    modifier = Modifier.testTag("signup_read_terms_button")
+                                ) {
+                                    Text("Read Terms")
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Send me exclusive drops & promo codes",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f).padding(start = 12.dp)
+                        )
+                        Switch(
+                            checked = marketingOptIn,
+                            onCheckedChange = { marketingOptIn = it },
+                            modifier = Modifier.testTag("signup_marketing_switch")
+                        )
+                    }
+                }
+            }
+
             val shownError = localError ?: errorMessage
             if (shownError != null) {
                 ErrorBanner(shownError)
@@ -366,9 +432,11 @@ fun SignUpScreen(
                         localError = "Passwords do not match"
                     } else if (registerAsMerchant && storeName.trim().length < 3) {
                         localError = "Store name must be at least 3 characters"
+                    } else if (!acceptedLegal) {
+                        localError = "Please read and accept the Privacy Policy and Terms of Service"
                     } else {
                         localError = null
-                        onSignUp(fullName, email, password, registerAsMerchant, storeName.trim())
+                        onSignUp(fullName, email, password, registerAsMerchant, storeName.trim(), acceptedLegal, marketingOptIn)
                     }
                 },
                 shape = RoundedCornerShape(14.dp),

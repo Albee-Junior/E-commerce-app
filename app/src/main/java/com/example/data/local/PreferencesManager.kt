@@ -18,6 +18,7 @@ data class UserSettings(
     val pushShipmentsEnabled: Boolean = true,
     val priceDropAlertsEnabled: Boolean = true,
     val biometricCheckoutEnabled: Boolean = false,
+    val personalizedRecommendationsEnabled: Boolean = true,
     val currencyCode: String = "USD",
     val backendBaseUrl: String = "https://api.verve-commerce.internal",
     val loggedInUserId: String? = "user_demo_01"
@@ -29,6 +30,7 @@ class PreferencesManager(private val context: Context) {
         val PUSH_SHIPMENTS = booleanPreferencesKey("push_shipments")
         val PRICE_DROP_ALERTS = booleanPreferencesKey("price_drop_alerts")
         val BIOMETRIC_CHECKOUT = booleanPreferencesKey("biometric_checkout")
+        val PERSONALIZED_RECS = booleanPreferencesKey("personalized_recommendations")
         val CURRENCY = stringPreferencesKey("currency_code")
         val BACKEND_URL = stringPreferencesKey("backend_base_url")
         val LOGGED_IN_USER_ID = stringPreferencesKey("logged_in_user_id")
@@ -48,6 +50,7 @@ class PreferencesManager(private val context: Context) {
             pushShipmentsEnabled = prefs[Keys.PUSH_SHIPMENTS] ?: true,
             priceDropAlertsEnabled = prefs[Keys.PRICE_DROP_ALERTS] ?: true,
             biometricCheckoutEnabled = prefs[Keys.BIOMETRIC_CHECKOUT] ?: false,
+            personalizedRecommendationsEnabled = prefs[Keys.PERSONALIZED_RECS] ?: true,
             currencyCode = prefs[Keys.CURRENCY] ?: "USD",
             backendBaseUrl = prefs[Keys.BACKEND_URL] ?: "https://api.verve-commerce.internal",
             loggedInUserId = userId
@@ -68,6 +71,10 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setBiometricCheckoutEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.BIOMETRIC_CHECKOUT] = enabled }
+    }
+
+    suspend fun setPersonalizedRecommendationsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PERSONALIZED_RECS] = enabled }
     }
 
     suspend fun setCurrencyCode(code: String) {

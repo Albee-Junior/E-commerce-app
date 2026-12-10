@@ -21,12 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Loyalty
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +65,7 @@ fun CartScreen(
     recommendations: List<RecommendedProduct>,
     appliedPromoCode: String,
     promoDiscountRate: Double,
+    loyaltyPoints: Int,
     currencyCode: String,
     onUpdateQuantity: (Long, Int) -> Unit,
     onRemoveItem: (Long) -> Unit,
@@ -77,7 +80,7 @@ fun CartScreen(
 ) {
     var promoInput by remember { mutableStateOf("") }
     val subtotal = cartLines.sumOf { it.lineTotal }
-    val discount = subtotal * promoDiscountRate
+    val discount = if (appliedPromoCode == "LOYAL10") 10.0.coerceAtMost(subtotal) else subtotal * promoDiscountRate
     val freeShippingThreshold = 200.0
     val shippingFee = if (subtotal >= freeShippingThreshold || subtotal == 0.0) 0.0 else 15.0
     val total = (subtotal - discount + shippingFee).coerceAtLeast(0.0)
@@ -320,29 +323,42 @@ fun CartScreen(
                             }
                         }
                     } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = promoInput,
-                                onValueChange = { promoInput = it },
-                                placeholder = { Text("Promo (try VERVE15)") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("promo_code_input")
-                            )
-                            Button(
-                                onClick = { onApplyPromo(promoInput) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .height(52.dp)
-                                    .testTag("apply_promo_button")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text("Apply")
+                                OutlinedTextField(
+                                    value = promoInput,
+                                    onValueChange = { promoInput = it },
+                                    placeholder = { Text("Promo (try VERVE15)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("promo_code_input")
+                                )
+                                Button(
+                                    onClick = { onApplyPromo(promoInput) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .testTag("apply_promo_button")
+                                ) {
+                                    Text("Apply")
+                                }
+                            }
+                            if (loyaltyPoints >= 500) {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onApplyPromo("LOYAL10") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Loyalty, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text("Redeem 500 pts ($10 off) • Balance: $loyaltyPoints pts") },
+                                    modifier = Modifier.testTag("cart_redeem_loyalty_chip")
+                                )
                             }
                         }
                     }
@@ -402,7 +418,7 @@ fun CartScreen(
                             .height(54.dp)
                             .testTag("proceed_to_checkout_button")
                     ) {
-                        Text("Fast Stripe Checkout", fontWeight = FontWeight.SemiBold)
+                        Text("Proceed to Checkout", fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.width(8.dp))
                         Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
                     }

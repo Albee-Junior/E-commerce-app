@@ -131,15 +131,23 @@ const registerSchema = z.object({
   email: z.string().trim().email().max(120),
   password: z.string().min(8).max(128),
   registerAsMerchant: z.boolean().optional().default(false),
-  storeName: z.string().trim().min(3).max(48).optional()
+  storeName: z.string().trim().min(3).max(48).optional(),
+  acceptedTerms: z.literal(true),
+  acceptedPrivacy: z.literal(true),
+  marketingOptIn: z.boolean().optional().default(false)
 });
+
+const LEGAL_POLICY_VERSION = '2026.1';
 
 app.post('/api/auth/register', async (req, res) => {
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid registration input', issues: parsed.error.issues });
+    return res.status(400).json({
+      error: 'Invalid registration input or Privacy Policy & Terms acceptance missing',
+      issues: parsed.error.issues
+    });
   }
-  const { fullName, email, password, registerAsMerchant, storeName } = parsed.data;
+  const { fullName, email, password, registerAsMerchant, storeName, marketingOptIn } = parsed.data;
   if (registerAsMerchant && !storeName) {
     return res.status(400).json({ error: 'storeName is required for merchant registration' });
   }
@@ -151,6 +159,7 @@ app.post('/api/auth/register', async (req, res) => {
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
+  const acceptedAt = new Date();
 
   // Self-registration NEVER accepts a role from request body; only CUSTOMER or MERCHANT
   const created = await prisma.$transaction(async (tx) => {
@@ -160,7 +169,21 @@ app.post('/api/auth/register', async (req, res) => {
         email: normalizedEmail,
         passwordHash,
         role: registerAsMerchant ? 'MERCHANT' : 'CUSTOMER',
-        tier: registerAsMerchant ? 'STARTER STORE' : 'VERVE MEMBER'
+        tier: registerAsMerchant ? 'STARTER STORE' : 'VERVE MEMBER',
+        loyaltyPoints: 250,
+        acceptedTermsVersion: LEGAL_POLICY_VERSION,
+        acceptedPrivacyVersion: LEGAL_POLICY_VERSION,
+        consentAcceptedAt: acceptedAt,
+        marketingOptIn
+      }
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorUserId: user.id,
+        action: 'LEGAL_CONSENT_ACCEPTED',
+        targetId: user.id,
+        details: `Accepted Privacy & Terms v${LEGAL_POLICY_VERSION} at signup (marketingOptIn=${marketingOptIn})`
       }
     });
 
@@ -227,10 +250,50 @@ app.post('/api/auth/register', async (req, res) => {
       fullName: created.user.fullName,
       email: created.user.email,
       role: created.user.role,
-      tenantId: created.user.tenantId
+      tenantId: created.user.tenantId,
+      loyaltyPoints: created.user.loyaltyPoints,
+      acceptedTermsVersion: created.user.acceptedTermsVersion,
+      acceptedPrivacyVersion: created.user.acceptedPrivacyVersion,
+      consentAcceptedAt: created.user.consentAcceptedAt,
+      marketingOptIn: created.user.marketingOptIn
     },
     tenant: created.tenant,
     token
+  });
+});
+
+app.post('/api/auth/consent', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    acceptedTerms: z.literal(true),
+    acceptedPrivacy: z.literal(true),
+    marketingOptIn: z.boolean().optional().default(false)
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Must accept current Privacy Policy and Terms of Service' });
+  }
+  const updated = await prisma.user.update({
+    where: { id: req.user!.sub },
+    data: {
+      acceptedTermsVersion: LEGAL_POLICY_VERSION,
+      acceptedPrivacyVersion: LEGAL_POLICY_VERSION,
+      consentAcceptedAt: new Date(),
+      marketingOptIn: parsed.data.marketingOptIn
+    }
+  });
+  await prisma.auditLog.create({
+    data: {
+      actorUserId: updated.id,
+      action: 'LEGAL_CONSENT_ACCEPTED',
+      targetId: updated.id,
+      details: `Updated consent v${LEGAL_POLICY_VERSION} (marketingOptIn=${parsed.data.marketingOptIn})`
+    }
+  });
+  return res.json({
+    acceptedTermsVersion: updated.acceptedTermsVersion,
+    acceptedPrivacyVersion: updated.acceptedPrivacyVersion,
+    consentAcceptedAt: updated.consentAcceptedAt,
+    marketingOptIn: updated.marketingOptIn
   });
 });
 
@@ -253,7 +316,14 @@ app.post('/api/auth/login', async (req, res) => {
   const token = jwt.sign(payload, JWT_SECRET, { expiresIn: '7d' });
   await redis.set(`session:${user.id}`, token, 'EX', 60 * 60 * 24 * 7);
   return res.json({
-    user: { id: user.id, fullName: user.fullName, email: user.email, role: user.role, tenantId: user.tenantId },
+    user: {
+      id: user.id,
+      fullName: user.fullName,
+      email: user.email,
+      role: user.role,
+      tenantId: user.tenantId,
+      loyaltyPoints: user.loyaltyPoints
+    },
     token
   });
 });
@@ -361,8 +431,21 @@ app.post('/api/orders', requireAuth, async (req: AuthenticatedRequest, res) => {
         });
       }
 
-      const discountRate = promoCode.toUpperCase() === 'VERVE15' ? 0.15 : promoCode.toUpperCase() === 'WELCOME10' ? 0.1 : 0;
-      const totalAmount = Math.max(1, Number((subtotal * (1 - discountRate)).toFixed(2)));
+      const normalizedPromo = promoCode.toUpperCase();
+      let flatDiscount = 0;
+      if (normalizedPromo === 'LOYAL10') {
+        const redeemed = await tx.user.updateMany({
+          where: { id: req.user!.sub, loyaltyPoints: { gte: 500 } },
+          data: { loyaltyPoints: { decrement: 500 } }
+        });
+        if (redeemed.count === 0) {
+          throw new Error('At least 500 loyalty points are required to redeem LOYAL10');
+        }
+        flatDiscount = 10;
+      }
+
+      const discountRate = normalizedPromo === 'VERVE15' ? 0.15 : normalizedPromo === 'WELCOME10' ? 0.1 : 0;
+      const totalAmount = Math.max(1, Number((subtotal * (1 - discountRate) - flatDiscount).toFixed(2)));
       const primaryTenantId = dbProducts[0].tenantId;
       const orderNumber = `VRV-${crypto.randomInt(10000, 99999)}`;
 
@@ -378,6 +461,12 @@ app.post('/api/orders', requireAuth, async (req: AuthenticatedRequest, res) => {
       } else if (paymentMethod === 'STRIPE_CARD') {
         paymentIntentId = `pi_${crypto.randomBytes(8).toString('hex')}`;
       }
+
+      const earnedPoints = Math.max(10, Math.round(totalAmount * 10));
+      await tx.user.update({
+        where: { id: req.user!.sub },
+        data: { loyaltyPoints: { increment: earnedPoints } }
+      });
 
       return tx.order.create({
         data: {

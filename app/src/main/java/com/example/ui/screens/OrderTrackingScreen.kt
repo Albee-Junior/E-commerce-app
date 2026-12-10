@@ -20,18 +20,23 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.Intent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,8 +81,10 @@ fun OrderTrackingScreen(
     onSendMessage: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var chatInput by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("All") }
+    var showReceiptDialog by remember { mutableStateOf(false) }
     val timeFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
 
     val filteredOrders = remember(orders, statusFilter) {
@@ -276,6 +284,17 @@ fun OrderTrackingScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Reorder")
                         }
+                        OutlinedButton(
+                            onClick = { showReceiptDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("view_receipt_button")
+                        ) {
+                            Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Receipt")
+                        }
                     }
                 }
             }
@@ -470,5 +489,68 @@ fun OrderTrackingScreen(
                 }
             }
         }
+    }
+
+    if (showReceiptDialog) {
+        val dateText = SimpleDateFormat("MMM d, yyyy h:mm a", Locale.getDefault()).format(Date(selectedOrder.createdAt))
+        AlertDialog(
+            onDismissRequest = { showReceiptDialog = false },
+            title = { Text("Digital Receipt • ${selectedOrder.orderNumber}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(dateText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(selectedOrder.itemsSummary, style = MaterialTheme.typography.bodyMedium)
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Subtotal")
+                        Text(formatCurrency(selectedOrder.subtotal, currencyCode), style = MonoCodeStyle)
+                    }
+                    if (selectedOrder.discountAmount > 0.0) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Discount")
+                            Text("-${formatCurrency(selectedOrder.discountAmount, currencyCode)}", style = MonoCodeStyle)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Shipping")
+                        Text(if (selectedOrder.shippingFee == 0.0) "FREE" else formatCurrency(selectedOrder.shippingFee, currencyCode), style = MonoCodeStyle)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Total Paid")
+                        Text(formatCurrency(selectedOrder.totalAmount, currencyCode), style = MonoPriceStyle)
+                    }
+                    HorizontalDivider()
+                    Text("Payment: ${selectedOrder.paymentBrand} •••• ${selectedOrder.paymentLast4}", style = MaterialTheme.typography.bodySmall)
+                    Text("Gateway Ref: ${selectedOrder.stripePaymentIntentId}", style = MonoCodeStyle)
+                    Text("Approval: ${selectedOrder.approvalStatus}", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val receiptText = buildString {
+                        appendLine("Verve Digital Receipt - ${selectedOrder.orderNumber}")
+                        appendLine("Date: $dateText")
+                        appendLine("Items: ${selectedOrder.itemsSummary}")
+                        appendLine("Total: ${formatCurrency(selectedOrder.totalAmount, currencyCode)}")
+                        appendLine("Payment: ${selectedOrder.paymentBrand} •••• ${selectedOrder.paymentLast4}")
+                        appendLine("Reference: ${selectedOrder.stripePaymentIntentId}")
+                        appendLine("Status: ${selectedOrder.approvalStatus} / ${selectedOrder.status}")
+                    }
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Verve Receipt ${selectedOrder.orderNumber}")
+                        putExtra(Intent.EXTRA_TEXT, receiptText)
+                    }
+                    context.startActivity(Intent.createChooser(sendIntent, "Share Receipt"))
+                }) {
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReceiptDialog = false }) { Text("Close") }
+            }
+        )
     }
 }

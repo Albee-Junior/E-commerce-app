@@ -62,6 +62,7 @@ import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.CheckoutScreen
 import com.example.ui.screens.ForgotPasswordScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LegalPolicyScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.MerchantDashboardScreen
 import com.example.ui.screens.OrderTrackingScreen
@@ -112,16 +113,20 @@ fun VerveAppShell(viewModel: VerveViewModel) {
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val products by viewModel.products.collectAsStateWithLifecycle()
     val recommendations by viewModel.recommendations.collectAsStateWithLifecycle()
+    val recentlyViewedProducts by viewModel.recentlyViewedProducts.collectAsStateWithLifecycle()
     val cartLines by viewModel.cartLines.collectAsStateWithLifecycle()
     val cartCount by viewModel.cartCount.collectAsStateWithLifecycle()
     val wishlistIds by viewModel.wishlistIds.collectAsStateWithLifecycle()
     val orders by viewModel.orders.collectAsStateWithLifecycle()
     val socketState by viewModel.socketState.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val selectedTenantFilter by viewModel.selectedTenantFilter.collectAsStateWithLifecycle()
+    val selectedPriceRange by viewModel.selectedPriceRange.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
     val promoCode by viewModel.appliedPromoCode.collectAsStateWithLifecycle()
     val promoDiscountRate by viewModel.promoDiscountRate.collectAsStateWithLifecycle()
+    val pendingLegalConsent by viewModel.pendingLegalConsent.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val resetEmail by viewModel.resetEmail.collectAsStateWithLifecycle()
@@ -236,6 +241,7 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                                 user = user,
                                 products = products,
                                 recommendations = recommendations,
+                                recentlyViewed = recentlyViewedProducts,
                                 activeOrder = orders.firstOrNull { it.status != "DELIVERED" } ?: orders.firstOrNull(),
                                 wishlistIds = wishlistIds,
                                 currencyCode = settings.currencyCode,
@@ -266,12 +272,17 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                     composable(VerveRoutes.CATEGORIES) {
                         CategoriesScreen(
                             products = products,
+                            tenants = allTenants,
                             selectedCategory = selectedCategory,
+                            selectedTenantId = selectedTenantFilter,
+                            selectedPriceRange = selectedPriceRange,
                             searchQuery = searchQuery,
                             sortOption = sortOption,
                             wishlistIds = wishlistIds,
                             currencyCode = settings.currencyCode,
                             onCategorySelected = viewModel::setCategory,
+                            onTenantSelected = viewModel::setTenantFilter,
+                            onPriceRangeSelected = viewModel::setPriceRange,
                             onSearchQueryChange = viewModel::setSearchQuery,
                             onSortChange = viewModel::setSortOption,
                             onProductClick = { id -> navController.navigate(VerveRoutes.productDetail(id)) },
@@ -319,6 +330,7 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                             recommendations = recommendations,
                             appliedPromoCode = promoCode,
                             promoDiscountRate = promoDiscountRate,
+                            loyaltyPoints = user?.loyaltyPoints ?: 0,
                             currencyCode = settings.currencyCode,
                             onUpdateQuantity = viewModel::updateCartQuantity,
                             onRemoveItem = viewModel::removeCartItem,
@@ -430,7 +442,9 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                             onPushShipmentsChange = viewModel::setPushShipments,
                             onPriceDropsChange = viewModel::setPriceDrops,
                             onBiometricChange = viewModel::setBiometricCheckout,
-                            onCurrencyChange = viewModel::setCurrency
+                            onPersonalizedRecsChange = viewModel::setPersonalizedRecommendations,
+                            onCurrencyChange = viewModel::setCurrency,
+                            onOpenLegal = { navController.navigate(VerveRoutes.legal("privacy")) }
                         )
                     }
 
@@ -446,6 +460,7 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                             onOpenOrders = { navigateToTopTab("order_tracking") },
                             onOpenMerchantDashboard = { navController.navigate(VerveRoutes.MERCHANT_DASHBOARD) },
                             onOpenAdminDashboard = { navController.navigate(VerveRoutes.ADMIN_DASHBOARD) },
+                            onOpenLegal = { navController.navigate(VerveRoutes.legal("privacy")) },
                             onOpenLogin = {
                                 viewModel.clearAuthError()
                                 navController.navigate(VerveRoutes.LOGIN)
@@ -530,9 +545,19 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                     composable(VerveRoutes.SIGNUP) {
                         SignUpScreen(
                             errorMessage = authError,
+                            externalLegalAccepted = pendingLegalConsent,
                             onBack = { navController.popBackStack() },
-                            onSignUp = { name, email, pwd, asMerchant, storeName ->
-                                viewModel.signUp(name, email, pwd, asMerchant, storeName) {
+                            onOpenLegal = { tab -> navController.navigate(VerveRoutes.legal(tab)) },
+                            onSignUp = { name, email, pwd, asMerchant, storeName, acceptedLegal, marketingOptIn ->
+                                viewModel.signUp(
+                                    fullName = name,
+                                    email = email,
+                                    password = pwd,
+                                    registerAsMerchant = asMerchant,
+                                    storeName = storeName,
+                                    acceptedLegal = acceptedLegal,
+                                    marketingOptIn = marketingOptIn
+                                ) {
                                     val dest = if (asMerchant) VerveRoutes.MERCHANT_DASHBOARD else VerveRoutes.HOME
                                     navController.navigate(dest) {
                                         popUpTo(VerveRoutes.HOME) { inclusive = false }
@@ -542,6 +567,28 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                             onNavigateLogin = {
                                 viewModel.clearAuthError()
                                 navController.navigate(VerveRoutes.LOGIN)
+                            }
+                        )
+                    }
+
+                    composable(
+                        route = VerveRoutes.LEGAL,
+                        arguments = listOf(navArgument("tab") {
+                            type = NavType.StringType
+                            defaultValue = "privacy"
+                        })
+                    ) { backStack ->
+                        val tab = backStack.arguments?.getString("tab") ?: "privacy"
+                        LegalPolicyScreen(
+                            initialTab = tab,
+                            user = user,
+                            settings = settings,
+                            onBack = { navController.popBackStack() },
+                            onPersonalizedRecsChange = viewModel::setPersonalizedRecommendations,
+                            onAcceptAndSave = { marketingOptIn ->
+                                viewModel.confirmLegalPolicies(marketingOptIn) {
+                                    navController.popBackStack()
+                                }
                             }
                         )
                     }

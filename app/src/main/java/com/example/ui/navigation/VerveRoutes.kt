@@ -16,8 +16,10 @@ object VerveRoutes {
     const val SIGNUP = "signup"
     const val FORGOT_PASSWORD = "forgot_password"
     const val PASSWORD_RESET = "password_reset"
+    const val LEGAL = "legal?tab={tab}"
 
     fun productDetail(productId: String) = "product_detail/$productId"
     fun orderTracking(orderNumber: String? = null): String =
         if (orderNumber.isNullOrBlank()) "order_tracking" else "order_tracking?orderNumber=$orderNumber"
+    fun legal(tab: String = "privacy"): String = "legal?tab=$tab"
 }

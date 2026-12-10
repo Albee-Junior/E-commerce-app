@@ -186,3 +186,18 @@ cd react-native-export
 npm install
 npx react-native run-android   # or npx react-native run-ios
 ```
+
+---
+
+### Option 5: Mobile-First React.js + Tailwind CSS Web App
+
+Located in `/web/` (Vite + React 18 + TypeScript + Tailwind CSS with Obsidian Dark & Alabaster Light themes, multi-tenant storefront filtering, Stripe & Mobile Money checkout, Loyalty Points, Digital Receipts, Merchant Dashboard, Admin Console, and Privacy Policy & Terms consent):
+
+```bash
+cd web
+npm install
+npm run dev       # Starts web storefront on http://localhost:3000
+npm run build     # Type-checks and builds production bundle into web/dist/
+npm test          # Runs Vitest commerce & security engine tests
+```
+

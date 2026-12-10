@@ -75,6 +75,7 @@ fun HomeScreen(
     user: UserEntity?,
     products: List<ProductEntity>,
     recommendations: List<RecommendedProduct>,
+    recentlyViewed: List<ProductEntity>,
     activeOrder: OrderEntity?,
     wishlistIds: Set<String>,
     currencyCode: String,
@@ -485,6 +486,36 @@ fun HomeScreen(
                             onClick = { onProductClick(rec.product.id) },
                             modifier = Modifier.width(210.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        if (recentlyViewed.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Recently Viewed",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(recentlyViewed, key = { "recent_${it.id}" }) { item ->
+                            ProductCard(
+                                product = item,
+                                currencyCode = currencyCode,
+                                isWishlisted = item.id in wishlistIds,
+                                badgeText = "RECENT",
+                                onToggleWishlist = { onToggleWishlist(item) },
+                                onQuickAdd = { onQuickAdd(item) },
+                                onClick = { onProductClick(item.id) },
+                                modifier = Modifier.width(190.dp)
+                            )
+                        }
                     }
                 }
             }

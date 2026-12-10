@@ -28,6 +28,23 @@ describe('Verve Backend API & RBAC Security', () => {
     expect(refundRes.status).toBe(401);
   });
 
+  it('rejects registration when privacy policy and terms acceptance are missing', async () => {
+    const missingConsentRes = await request(app).post('/api/auth/register').send({
+      fullName: 'Jordan Lee',
+      email: 'jordan@verve.shop',
+      password: 'StrongPassword99!',
+      acceptedTerms: false,
+      acceptedPrivacy: false
+    });
+    expect(missingConsentRes.status).toBe(400);
+
+    const consentRes = await request(app).post('/api/auth/consent').send({
+      acceptedTerms: true,
+      acceptedPrivacy: true
+    });
+    expect(consentRes.status).toBe(401);
+  });
+
   it('rejects malformed registration attempts without role escalation', async () => {
     const badRes = await request(app).post('/api/auth/register').send({
       fullName: 'A',

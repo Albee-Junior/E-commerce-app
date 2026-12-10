@@ -35,10 +35,13 @@ Registers a new **Customer** or **Merchant** account. Self-registration strictly
   "email": "kai@studiok.shop",
   "password": "StrongPassword99!",
   "registerAsMerchant": true,
-  "storeName": "Atelier Kai"
+  "storeName": "Atelier Kai",
+  "acceptedTerms": true,
+  "acceptedPrivacy": true,
+  "marketingOptIn": false
 }
 ```
-Validation rules: `fullName` (2–80 chars), `email` (valid email), `password` (min 8 chars), `storeName` (3–48 chars, required when `registerAsMerchant` is `true`).
+Validation rules: `fullName` (2–80 chars), `email` (valid email), `password` (min 8 chars), `acceptedTerms` (`true` required), `acceptedPrivacy` (`true` required), `storeName` (3–48 chars, required when `registerAsMerchant` is `true`).
 
 **Response `201 Created`**
 ```json
@@ -48,7 +51,11 @@ Validation rules: `fullName` (2–80 chars), `email` (valid email), `password` (
     "fullName": "Kai Tanaka",
     "email": "kai@studiok.shop",
     "role": "MERCHANT",
-    "tenantId": "clx_tenant..."
+    "tenantId": "clx_tenant...",
+    "loyaltyPoints": 250,
+    "acceptedTermsVersion": "2026.1",
+    "acceptedPrivacyVersion": "2026.1",
+    "marketingOptIn": false
   },
   "tenant": {
     "id": "clx_tenant...",
@@ -60,7 +67,22 @@ Validation rules: `fullName` (2–80 chars), `email` (valid email), `password` (
   "token": "<jwt>"
 }
 ```
-Errors: `400` validation error, `409` email already registered.
+Errors: `400` validation or missing policy consent error, `409` email already registered.
+
+---
+
+### `POST /api/auth/consent`
+**Auth:** Required (`Bearer <token>`).  
+Updates the authenticated user's accepted Privacy Policy & Terms version (`2026.1`) and optional marketing opt-in preference, logging a `LEGAL_CONSENT_ACCEPTED` entry in `AuditLog`.
+
+**Request Body**
+```json
+{
+  "acceptedTerms": true,
+  "acceptedPrivacy": true,
+  "marketingOptIn": true
+}
+```
 
 ---
 
@@ -146,7 +168,7 @@ Places an order using **Stripe Card** (`STRIPE_CARD`) or **Mobile Money** (`MOBI
 ```
 Allowed `paymentMethod`: `STRIPE_CARD` | `MOBILE_MONEY`.  
 Allowed `mobileMoneyProvider`: `MTN_MOMO` | `TELECEL_CASH` | `AIRTELTIGO` | `MPESA`.  
-Valid `promoCode` values: `VERVE15` (15% off), `WELCOME10` (10% off).
+Valid `promoCode` values: `VERVE15` (15% off), `WELCOME10` (10% off), `LOYAL10` ($10 off when redeeming 500 loyalty points).
 
 **Response `201 Created`** — Created `Order` record (`orderNumber`, `totalAmount`, `approvalStatus: "PENDING_APPROVAL"`, `trackingCode`).  
 Errors: `400` insufficient stock / suspended store / invalid input, `401` unauthenticated.

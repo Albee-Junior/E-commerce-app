@@ -19,8 +19,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material3.Card
@@ -53,7 +55,9 @@ fun SettingsScreen(
     onPushShipmentsChange: (Boolean) -> Unit,
     onPriceDropsChange: (Boolean) -> Unit,
     onBiometricChange: (Boolean) -> Unit,
-    onCurrencyChange: (String) -> Unit
+    onPersonalizedRecsChange: (Boolean) -> Unit,
+    onCurrencyChange: (String) -> Unit,
+    onOpenLegal: () -> Unit
 ) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -208,6 +212,50 @@ fun SettingsScreen(
                             StatusPill(label = "TLS 1.3 READY", color = MaterialTheme.colorScheme.secondary)
                         }
                         Text(settings.backendBaseUrl, style = MonoCodeStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Gavel, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Privacy, Data & Legal", style = MaterialTheme.typography.titleMedium)
+                        }
+                        SettingToggleRow(
+                            title = "Personalized Recommendations",
+                            subtitle = "Use in-app browsing affinity to rank products",
+                            checked = settings.personalizedRecommendationsEnabled,
+                            onCheckedChange = onPersonalizedRecsChange,
+                            testTag = "toggle_personalized_recs"
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenLegal)
+                                .padding(vertical = 8.dp)
+                                .testTag("settings_open_legal_row"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("Privacy Policy & Terms of Service", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    "Review policies and manage consent",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open legal")
+                        }
                     }
                 }
             }
