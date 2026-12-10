@@ -7,6 +7,7 @@ import {
   Gavel,
   Heart,
   LogOut,
+  Mail,
   MapPin,
   Moon,
   Package,
@@ -62,6 +63,7 @@ export const ProfilePage: React.FC = () => {
     currentUser,
     orders,
     wishlistIds,
+    unreadEmailCount,
     settings,
     toggleTheme,
     navigate,
@@ -82,7 +84,7 @@ export const ProfilePage: React.FC = () => {
         </div>
         <h1 className="text-2xl font-extrabold">Sign in to Verve</h1>
         <p className="text-sm text-alabaster-muted dark:text-obsidian-muted">
-          Access saved Stripe cards, loyalty rewards, personalized drops, and real-time order tracking.
+          Access saved Stripe cards, loyalty rewards, Google ownership security, and real-time order tracking.
         </p>
         <div className="space-y-2.5 pt-2">
           <button
@@ -134,6 +136,21 @@ export const ProfilePage: React.FC = () => {
             </span>
             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-alabaster-primary/15 dark:bg-obsidian-primary/15 text-alabaster-primary dark:text-obsidian-primary">
               {currentUser.role}
+            </span>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                currentUser.accountLocked
+                  ? 'bg-rose-500/15 text-rose-500'
+                  : currentUser.ownershipVerified
+                    ? 'bg-emerald-500/15 text-emerald-500'
+                    : 'bg-amber-500/15 text-amber-500'
+              }`}
+            >
+              {currentUser.accountLocked
+                ? 'FRAUD LOCKED'
+                : currentUser.ownershipVerified
+                  ? 'OWNER VERIFIED'
+                  : 'OTP REQUIRED'}
             </span>
           </div>
         </div>
@@ -280,6 +297,11 @@ export const ProfilePage: React.FC = () => {
 
       {/* Navigation Links */}
       <div className="rounded-2xl border border-alabaster-outline dark:border-obsidian-outline bg-alabaster-surface dark:bg-obsidian-surface divide-y divide-alabaster-outline dark:divide-obsidian-outline overflow-hidden">
+        <ProfileRow
+          icon={<Mail className="w-4 h-4 text-amber-500" />}
+          label={`Security Inbox & Fraud Shield${unreadEmailCount > 0 ? ` (${unreadEmailCount} unread)` : ''}`}
+          onClick={() => navigate('security-inbox')}
+        />
         <ProfileRow
           icon={<Store className="w-4 h-4" />}
           label={currentUser.tenantId ? 'Merchant Store & Storage' : 'Launch a Merchant Store'}

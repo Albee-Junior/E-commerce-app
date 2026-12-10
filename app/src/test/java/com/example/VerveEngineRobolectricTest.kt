@@ -365,4 +365,89 @@ class VerveEngineRobolectricTest {
         assertEquals("GH₵1550", com.example.ui.components.formatCurrency(100.0, "GHS"))
         assertEquals("GH₵162.75", com.example.ui.components.formatCurrency(10.5, "GHS"))
     }
+
+    @Test
+    fun `google ownership verification custom emails across all 6 events and fraud lockouts work`() = runTest {
+        repository.ensureSeeded()
+
+        // 1. Google Sign-Up dispatches SIGNUP + OTP emails and requires 6-digit ownership confirmation
+        val googleIdentity = com.example.security.VerifiedGoogleIdentity(
+            firebaseUid = "fb_uid_ama_01",
+            email = "ama.mensah@gmail.com",
+            displayName = "<script>Ama</script> Mensah",
+            emailVerified = true,
+            googleSubjectId = "google_sub_ama_991"
+        )
+        val gSignup = repository.authenticateWithGoogle(
+            identity = googleIdentity,
+            isSignUpMode = true,
+            acceptedLegal = true
+        )
+        assertTrue(gSignup is AuthResult.Success)
+        val gRes = gSignup as AuthResult.Success
+        assertTrue(gRes.requiresOwnershipOtp)
+        assertFalse(gRes.user.ownershipVerified)
+        assertTrue(gRes.demoOtpCode != null && gRes.demoOtpCode!!.length == 6)
+
+        // HTML injection check in custom email engine
+        val emailsAfterSignup = repository.observeEmailsForUser(gRes.user.id).first()
+        assertTrue(emailsAfterSignup.any { it.category == "SIGNUP" })
+        assertTrue(emailsAfterSignup.any { it.category == "OTP" })
+        val signupEmail = emailsAfterSignup.first { it.category == "SIGNUP" }
+        assertFalse(signupEmail.bodyHtml.contains("<script>Ama</script>"))
+        assertTrue(signupEmail.bodyHtml.contains("&lt;script&gt;Ama&lt;/script&gt;"))
+
+        // Verify ownership with OTP
+        val verified = repository.verifyOwnershipOtp("ama.mensah@gmail.com", gRes.demoOtpCode!!)
+        assertTrue(verified.isSuccess)
+        assertTrue(verified.getOrThrow().ownershipVerified)
+
+        // 2. Place order -> ORDER_CONFIRMATION email; Admin approve + advance to OUT_FOR_DELIVERY -> ORDER_ARRIVAL email
+        val aura = SeedCatalog.products.first { it.id == "prod_aura_anc" }
+        repository.addToCart(aura, "Obsidian", "One Size", 1)
+        val orderRes = repository.placeOrder(
+            shippingAddress = "12 Independence Ave, Accra",
+            deliverySpeed = "Express Air",
+            promoCode = "",
+            paymentMethod = PaymentMethodType.STRIPE_CARD,
+            cardInput = StripeCardInput("", "", "", ""),
+            useSavedCard = true,
+            mobileMoneyInput = null
+        )
+        assertTrue(orderRes.isSuccess)
+        val order = orderRes.getOrThrow()
+
+        val afterOrderEmails = repository.observeEmailsForUser(gRes.user.id).first()
+        assertTrue(afterOrderEmails.any { it.category == "ORDER_CONFIRMATION" })
+
+        assertTrue(repository.login("admin@verve.shop", "VerveAdmin2026!") is AuthResult.Success)
+        assertTrue(repository.approveTransaction(order.orderNumber).isSuccess)
+        repository.advanceShipmentStage(order.orderNumber) // IN_TRANSIT
+        repository.advanceShipmentStage(order.orderNumber) // OUT_FOR_DELIVERY -> ORDER_ARRIVAL email
+        val afterArrivalEmails = repository.observeEmailsForUser(gRes.user.id).first()
+        assertTrue(afterArrivalEmails.any { it.category == "ORDER_ARRIVAL" })
+
+        // 3. Google Subject Mismatch spoofing attack locks account and sends FRAUD_ALERT email
+        val spoofedGoogle = googleIdentity.copy(googleSubjectId = "evil_attacker_sub_000")
+        val spoofAttempt = repository.authenticateWithGoogle(spoofedGoogle, isSignUpMode = false)
+        assertTrue(spoofAttempt is AuthResult.Error)
+        val lockedAma = db.userDao().getUserById(gRes.user.id)!!
+        assertTrue(lockedAma.accountLocked)
+        val fraudEmails = repository.observeEmailsForUser(gRes.user.id).first()
+        assertTrue(fraudEmails.any { it.category == "FRAUD_ALERT" })
+
+        // 4. Non-admin cannot unlock fraud lock; Admin can unlock
+        repository.login("alex.morgan@verve.shop", "Verve2026!")
+        assertTrue(repository.adminUnlockUser(gRes.user.id).isFailure)
+        repository.login("admin@verve.shop", "VerveAdmin2026!")
+        assertTrue(repository.adminUnlockUser(gRes.user.id).isSuccess)
+        assertFalse(db.userDao().getUserById(gRes.user.id)!!.accountLocked)
+
+        // 5. Brute-force password attack (>= 5 failures) triggers account lock
+        for (i in 1..5) {
+            val bad = repository.login("ama.mensah@gmail.com", "WrongPass$i")
+            assertTrue(bad is AuthResult.Error)
+        }
+        assertTrue(db.userDao().getUserById(gRes.user.id)!!.accountLocked)
+    }
 }

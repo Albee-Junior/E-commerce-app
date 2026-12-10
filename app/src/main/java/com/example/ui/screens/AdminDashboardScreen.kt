@@ -22,7 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.GppGood
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.OrderEntity
+import com.example.data.local.SecurityEventEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UserEntity
 import com.example.ui.components.StatusPill
@@ -65,12 +66,14 @@ fun AdminDashboardScreen(
     orders: List<OrderEntity>,
     tenants: List<TenantEntity>,
     auditLogs: List<AuditLogEntity>,
+    securityEvents: List<SecurityEventEntity> = emptyList(),
     currencyCode: String,
     onBack: () -> Unit,
     onOpenLogin: () -> Unit,
     onApproveTransaction: (String) -> Unit,
     onRefundTransaction: (String, String) -> Unit,
-    onSetTenantStatus: (String, String) -> Unit
+    onSetTenantStatus: (String, String) -> Unit,
+    onUnlockAccount: (String) -> Unit = {}
 ) {
     var txFilter by remember { mutableStateOf("All") }
     var refundTargetOrder by remember { mutableStateOf<OrderEntity?>(null) }
@@ -252,7 +255,7 @@ fun AdminDashboardScreen(
                                         .weight(1f)
                                         .testTag("admin_refund_${order.orderNumber}")
                                 ) {
-                                    Icon(Icons.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Refund")
                                 }
@@ -307,6 +310,45 @@ fun AdminDashboardScreen(
                                 modifier = Modifier.testTag("admin_toggle_tenant_${tenant.id}")
                             ) {
                                 Text(if (isActive) "Suspend" else "Reactivate")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (securityEvents.isNotEmpty()) {
+                item {
+                    Text("Account Fraud Shield Alerts (${securityEvents.size})", style = MaterialTheme.typography.titleMedium)
+                }
+                items(securityEvents.take(15), key = { it.id }) { event ->
+                    val isSevere = event.severity in setOf("HIGH", "CRITICAL")
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(event.eventType, style = MonoCodeStyle, fontWeight = FontWeight.Bold)
+                                StatusPill(
+                                    label = "${event.severity} (${event.riskScore})",
+                                    color = if (isSevere) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            Text(event.summary, style = MaterialTheme.typography.bodySmall)
+                            if (isSevere && !event.resolved) {
+                                OutlinedButton(
+                                    onClick = { onUnlockAccount(event.userId) },
+                                    modifier = Modifier.testTag("admin_unlock_${event.userId}")
+                                ) {
+                                    Text("Clear Fraud Lock")
+                                }
                             }
                         }
                     }

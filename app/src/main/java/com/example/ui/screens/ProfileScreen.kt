@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Loyalty
+import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -76,6 +77,7 @@ fun ProfileScreen(
     onOpenOrders: () -> Unit,
     onOpenMerchantDashboard: () -> Unit,
     onOpenAdminDashboard: () -> Unit,
+    onOpenSecurityInbox: () -> Unit = {},
     onOpenLegal: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenSignUp: () -> Unit,
@@ -197,6 +199,9 @@ fun ProfileScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             StatusPill(label = user.tier, color = MaterialTheme.colorScheme.tertiary)
                             StatusPill(label = user.role, color = MaterialTheme.colorScheme.primary)
+                            if (user.ownershipVerified) {
+                                StatusPill(label = "VERIFIED", color = MaterialTheme.colorScheme.secondary)
+                            }
                         }
                     }
                 }
@@ -402,6 +407,12 @@ fun ProfileScreen(
                         title = "Order Tracking Dashboard",
                         onClick = onOpenOrders,
                         testTag = "profile_orders_row"
+                    )
+                    ProfileNavRow(
+                        icon = Icons.Filled.MarkEmailUnread,
+                        title = "Security Inbox & Fraud Shield",
+                        onClick = onOpenSecurityInbox,
+                        testTag = "profile_security_inbox_row"
                     )
                     ProfileNavRow(
                         icon = Icons.Filled.Gavel,

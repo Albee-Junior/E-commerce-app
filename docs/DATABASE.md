@@ -20,7 +20,10 @@ Verve uses three coordinated data stores:
 
 | Model / Table | Key Columns | Purpose |
 | --- | --- | --- |
-| `User` | `id`, `fullName`, `email` (unique), `passwordHash` (bcrypt), `role` (`CUSTOMER` \| `MERCHANT` \| `ADMIN`), `tenantId`, `tier`, `loyaltyPoints`, `acceptedTermsVersion`, `acceptedPrivacyVersion`, `consentAcceptedAt`, `marketingOptIn`, `savedAddress`, `defaultCardLast4` | User identity, legal consent records, loyalty balance, and RBAC role |
+| `User` | `id`, `fullName`, `email` (unique), `passwordHash` (bcrypt), `role` (`CUSTOMER` \| `MERCHANT` \| `ADMIN`), `tenantId`, `authProvider`, `googleSubjectId` (unique), `emailVerified`, `ownershipVerified`, `trustedDeviceFingerprint`, `failedLoginAttempts`, `lockedUntil`, `fraudRiskScore`, `accountLocked`, `tokenVersion` | Identity, Google OAuth binding, ownership verification, brute-force/fraud locks, consent & RBAC |
+| `OtpChallenge` | `id`, `userId`, `email`, `purpose`, `salt`, `codeHash`, `expiresAt`, `attempts`, `verified` | Expiring salted SHA-256 6-digit ownership verification challenges |
+| `EmailDispatch` | `id`, `userId`, `recipientEmail`, `eventType` (`SIGNUP` \| `SIGNIN` \| `OTP` \| `ORDER_CONFIRMATION` \| `ORDER_ARRIVAL` \| `FRAUD_ALERT`), `subject`, `bodyPlain`, `bodyHtml`, `deliveryStatus` | Branded escaped HTML + text custom email audit & delivery log |
+| `FraudAlert` | `id`, `userId`, `email`, `eventType`, `severity`, `riskScore`, `description`, `deviceFingerprint`, `resolved` | Security alerts & automated fraud lock timeline |
 | `Tenant` | `id`, `ownerUserId`, `storeName`, `slug` (unique), `subscriptionTier` (`STARTER` \| `PRO` \| `ENTERPRISE`), `maxSkuSlots`, `maxUnitCapacity`, `monthlyFeeUsd`, `status` (`ACTIVE` \| `SUSPENDED`) | Multi-tenant store workspace & storage limits |
 | `Product` | `id`, `tenantId`, `name`, `brand`, `category`, `price`, `originalPrice`, `rating`, `stockCount`, `tags[]` | Tenant-scoped catalog inventory |
 | `Order` | `id`, `orderNumber` (unique), `userId`, `tenantId`, `totalAmount`, `status`, `approvalStatus` (`PENDING_APPROVAL` \| `APPROVED` \| `REFUNDED`), `approvedByAdminId`, `refundReason`, `refundedAt`, `paymentMethod` (`STRIPE_CARD` \| `MOBILE_MONEY`), `paymentBrand`, `paymentLast4`, `trackingCode`, `stripePaymentIntentId` (unique), `shippingAddress` | Order ledger, payment audit, approval & refund state |
@@ -46,23 +49,22 @@ Verve uses three coordinated data stores:
 | Key / Queue | TTL / Type | Purpose |
 | --- | --- | --- |
 | `session:<userId>` | `7 days` (String) | Active JWT session token per logged-in user |
+| `revoked:<userId>` | `24h–7d` (String) | Immediate session revocation flag on emergency freeze / fraud lock |
+| `rl:<bucket>:<ip>` | `60s` (Counter) | Sliding rate-limit counters on login, Google OAuth, OTP, and checkout |
 | `catalog:all` | `300s` (JSON String) | Cached `GET /api/products` payload; invalidated on new product or checkout |
-| `email-notifications` | BullMQ Queue | Dispatches `welcome-email` and `shipment-alert` jobs (`backend/src/worker.ts`) |
+| `email-notifications` | BullMQ Queue | Dispatches custom Verve HTML/plain emails across all 6 lifecycle & security events (`backend/src/worker.ts`) |
 | `sales-reports` | BullMQ Queue | Aggregates 24-hour order counts and revenue totals (`backend/src/worker.ts`) |
 
 ---
 
-## 4. Android Room Database (`VerveDatabase`, Version 4)
+## 4. Android Room Database (`VerveDatabase`, Version 5) & Cloud Firestore
 
-Defined in `/app/src/main/java/com/example/data/local/Entities.kt` and `VerveDaos.kt`:
+Defined in `/app/src/main/java/com/example/data/local/Entities.kt` and `/firestore.rules`:
 
-- **`users`**: Stores salted `PBKDF2WithHmacSHA256` password hashes (`<16-byte hex salt>:<hash>`), role (`CUSTOMER`, `MERCHANT`, `ADMIN`), `tenantId`, `loyaltyPoints`, legal consent timestamps/versions (`acceptedTermsVersion`, `acceptedPrivacyVersion`, `consentAcceptedAt`, `marketingOptIn`), saved shipping address, and saved Stripe card metadata.
-- **`tenants`**: Stores each merchant storefront's `subscriptionTier`, `maxSkuSlots`, `maxUnitCapacity`, and `status`.
-- **`products`**: Tenant-scoped product catalog (`tenantId`, `stockCount`, pricing, highlights).
-- **`cart_items`**: Active shopping bag lines (`productId`, `selectedColor`, `selectedSize`, clamped `quantity`).
-- **`orders`**, **`order_timeline`**, **`support_messages`**: Order approval/refund state, payment brand (`Visa`, `MTN MoMo`, etc.), carrier telemetry stages, and concierge messages.
-- **`wishlist`**, **`user_activity`**, **`product_reviews`**: Drives `RecommendationEngine` affinity scoring, Recently Viewed history, and saved items.
-- **`audit_logs`**: Records `TENANT_PROVISIONED`, `SUBSCRIPTION_UPGRADED`, `LEGAL_CONSENT_ACCEPTED`, `TRANSACTION_APPROVED`, `TRANSACTION_REFUNDED`, `TENANT_SUSPENDED`, and `TENANT_ACTIVATED`.
+- **`users`**: Stores `PBKDF2WithHmacSHA256` (`120,000` iterations, `pbkdf2$120000$<salt>$<hash>`) password hashes, `googleSubjectId`, `emailVerified`, `ownershipVerified`, `trustedDeviceFingerprint`, `failedLoginAttempts`, `lockedUntil`, `fraudRiskScore`, `accountLocked`, legal consent timestamps, and loyalty balance.
+- **`email_outbox`**, **`otp_challenges`**, **`security_events`**: Persists custom HTML/plain emails (`SIGNUP`, `SIGNIN`, `OTP`, `ORDER_CONFIRMATION`, `ORDER_ARRIVAL`, `FRAUD_ALERT`), `SecureRandom` salted OTP verification state, and fraud alerts.
+- **`tenants`**, **`products`**, **`cart_items`**, **`orders`**, **`order_timeline`**, **`support_messages`**, **`wishlist`**, **`user_activity`**, **`product_reviews`**, **`audit_logs`**: Multi-tenant storefront, checkout, telemetry, and governance records.
+- **Cloud Firestore (`ai-studio-android-verve-d82fa219-d300-4d77-ac3f-324aedb3a7ca`)**: Zero-trust `/users/{userId}` and subcollections (`security_events`, `email_outbox`) gated behind Firebase Authentication + Google Sign-In (`CredentialManager`).
 - **DataStore (`PreferencesManager`)**: Persists `loggedInUserId`, `themeMode` (`DARK` / `LIGHT` / `SYSTEM`), push alert flags, personalized recommendations opt-in, biometric toggle, and currency (`USD`, `GHS`, `EUR`, `GBP`).
 
 ---

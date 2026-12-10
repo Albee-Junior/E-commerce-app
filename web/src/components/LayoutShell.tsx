@@ -3,6 +3,7 @@ import {
   Compass,
   Heart,
   Home,
+  Mail,
   Moon,
   Package,
   ShieldCheck,
@@ -24,6 +25,7 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrency,
     cartCount,
     wishlistIds,
+    unreadEmailCount,
     currentUser,
     toastMessage,
     clearToast
@@ -40,7 +42,11 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
   ];
 
   const isAuthScreen =
-    route === 'login' || route === 'signup' || route === 'forgot-password' || route === 'reset-password';
+    route === 'login' ||
+    route === 'signup' ||
+    route === 'forgot-password' ||
+    route === 'reset-password' ||
+    route === 'otp-verify';
 
   return (
     <div className="min-h-screen flex flex-col bg-alabaster-bg text-alabaster-text dark:bg-obsidian-bg dark:text-obsidian-text">
@@ -136,6 +142,20 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
               <option value="EUR">EUR (€)</option>
               <option value="GBP">GBP (£)</option>
             </select>
+
+            <button
+              type="button"
+              onClick={() => navigate('security-inbox')}
+              aria-label="Security Inbox"
+              className="relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-alabaster-variant dark:hover:bg-obsidian-variant transition-colors"
+            >
+              <Mail className="w-5 h-5" />
+              {unreadEmailCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-amber-500 text-black text-[10px] font-bold flex items-center justify-center">
+                  {unreadEmailCount}
+                </span>
+              )}
+            </button>
 
             <button
               type="button"

@@ -4,16 +4,19 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AuditLogEntity
+import com.example.data.local.EmailOutboxEntity
 import com.example.data.local.OrderEntity
 import com.example.data.local.OrderTimelineEntity
 import com.example.data.local.PreferencesManager
 import com.example.data.local.ProductEntity
 import com.example.data.local.ProductReviewEntity
+import com.example.data.local.SecurityEventEntity
 import com.example.data.local.SupportMessageEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.UserSettings
 import com.example.data.local.VerveDatabase
+import com.example.data.remote.FirestoreSecurityRepository
 import com.example.data.remote.MobileMoneyInput
 import com.example.data.remote.SocketConnectionState
 import com.example.data.remote.StripeCardInput
@@ -26,6 +29,9 @@ import com.example.data.repository.StoragePlan
 import com.example.data.repository.VerveRepository
 import com.example.domain.NotificationHelper
 import com.example.domain.RecommendedProduct
+import com.example.security.FraudDetectionEngine
+import com.example.security.GoogleAuthManager
+import com.example.security.VerifiedGoogleIdentity
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -61,7 +67,9 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
             prefs = PreferencesManager(application),
             stripeClient = StripePaymentClient(),
             socketClient = TrackingSocketClient(),
-            notifications = NotificationHelper(application)
+            notifications = NotificationHelper(application),
+            firestoreSecurity = runCatching { FirestoreSecurityRepository(application) }.getOrNull(),
+            deviceFingerprint = FraudDetectionEngine.computeDeviceFingerprint(application)
         )
     }
 
@@ -71,6 +79,17 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
     val currentUser: StateFlow<UserEntity?> = settings
         .flatMapLatest { repository.observeCurrentUser(it.loggedInUserId) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val userEmails: StateFlow<List<EmailOutboxEntity>> = currentUser
+        .flatMapLatest { repository.observeEmailsForUser(it?.id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val userSecurityEvents: StateFlow<List<SecurityEventEntity>> = currentUser
+        .flatMapLatest { repository.observeSecurityEventsForUser(it?.id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allSecurityEvents: StateFlow<List<SecurityEventEntity>> = repository.allSecurityEventsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val currentTenant: StateFlow<TenantEntity?> = currentUser
         .flatMapLatest { repository.observeTenant(it?.tenantId) }
@@ -149,6 +168,15 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _resetDemoOtp = MutableStateFlow<String?>(null)
     val resetDemoOtp: StateFlow<String?> = _resetDemoOtp.asStateFlow()
+
+    private val _pendingOtpEmail = MutableStateFlow("")
+    val pendingOtpEmail: StateFlow<String> = _pendingOtpEmail.asStateFlow()
+
+    private val _pendingOtpDemoCode = MutableStateFlow<String?>(null)
+    val pendingOtpDemoCode: StateFlow<String?> = _pendingOtpDemoCode.asStateFlow()
+
+    private val _pendingOtpReason = MutableStateFlow<String?>(null)
+    val pendingOtpReason: StateFlow<String?> = _pendingOtpReason.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -448,13 +476,30 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
         _authError.value = null
     }
 
-    fun login(email: String, password: String, onSuccess: () -> Unit) {
+    fun setAuthError(message: String) {
+        _authError.value = message
+    }
+
+    fun login(
+        email: String,
+        password: String,
+        onOtpRequired: ((String, String) -> Unit)? = null,
+        onSuccess: () -> Unit
+    ) {
         viewModelScope.launch {
             _authError.value = null
             when (val res = repository.login(email, password)) {
                 is AuthResult.Success -> {
-                    _snackbarMessage.value = "Welcome back, ${res.user.fullName}"
-                    onSuccess()
+                    if (res.requiresOwnershipOtp && onOtpRequired != null) {
+                        _pendingOtpEmail.value = res.user.email
+                        _pendingOtpDemoCode.value = res.demoOtpCode
+                        _pendingOtpReason.value = res.challengeReason
+                        _snackbarMessage.value = "Security verification code dispatched to ${res.user.email}"
+                        onOtpRequired(res.user.email, "DEVICE_CHALLENGE")
+                    } else {
+                        _snackbarMessage.value = "Welcome back, ${res.user.fullName}"
+                        onSuccess()
+                    }
                 }
                 is AuthResult.Error -> _authError.value = res.message
             }
@@ -469,6 +514,7 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
         storeName: String = "",
         acceptedLegal: Boolean = false,
         marketingOptIn: Boolean = false,
+        onOtpRequired: ((String, String) -> Unit)? = null,
         onSuccess: () -> Unit
     ) {
         viewModelScope.launch {
@@ -484,15 +530,123 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
             )) {
                 is AuthResult.Success -> {
                     _pendingLegalConsent.value = false
-                    _snackbarMessage.value = if (registerAsMerchant) {
-                        "Store '$storeName' created with Starter inventory!"
+                    if (res.requiresOwnershipOtp && onOtpRequired != null) {
+                        _pendingOtpEmail.value = res.user.email
+                        _pendingOtpDemoCode.value = res.demoOtpCode
+                        _pendingOtpReason.value = res.challengeReason
+                        _snackbarMessage.value = "Welcome & OTP verification emails sent to ${res.user.email}"
+                        onOtpRequired(res.user.email, "SIGNUP_OWNERSHIP")
                     } else {
-                        "Account created for ${res.user.fullName}"
+                        _snackbarMessage.value = if (registerAsMerchant) {
+                            "Store '$storeName' created with Starter inventory!"
+                        } else {
+                            "Account created for ${res.user.fullName}"
+                        }
+                        onSuccess()
                     }
-                    onSuccess()
                 }
                 is AuthResult.Error -> _authError.value = res.message
             }
+        }
+    }
+
+    fun completeGoogleAuth(
+        identity: VerifiedGoogleIdentity,
+        isSignUpMode: Boolean,
+        acceptedLegal: Boolean = true,
+        registerAsMerchant: Boolean = false,
+        storeName: String = "",
+        marketingOptIn: Boolean = false,
+        onOtpRequired: (String, String) -> Unit,
+        onSuccess: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _authError.value = null
+            when (val res = repository.authenticateWithGoogle(
+                identity = identity,
+                isSignUpMode = isSignUpMode,
+                acceptedLegal = acceptedLegal,
+                registerAsMerchant = registerAsMerchant,
+                storeName = storeName,
+                marketingOptIn = marketingOptIn
+            )) {
+                is AuthResult.Success -> {
+                    _pendingLegalConsent.value = false
+                    if (res.requiresOwnershipOtp) {
+                        _pendingOtpEmail.value = res.user.email
+                        _pendingOtpDemoCode.value = res.demoOtpCode
+                        _pendingOtpReason.value = res.challengeReason
+                        _snackbarMessage.value = "Google verified — confirm ownership via 6-digit OTP"
+                        onOtpRequired(res.user.email, if (isSignUpMode) "SIGNUP_OWNERSHIP" else "DEVICE_CHALLENGE")
+                    } else {
+                        _snackbarMessage.value = "Google Sign-In verified for ${res.user.fullName}"
+                        onSuccess()
+                    }
+                }
+                is AuthResult.Error -> _authError.value = res.message
+            }
+        }
+    }
+
+    fun requestOwnershipOtp(email: String, purpose: String = "SIGNUP_OWNERSHIP", onSent: () -> Unit = {}) {
+        viewModelScope.launch {
+            _authError.value = null
+            val res = repository.requestOwnershipOtp(email, purpose)
+            if (res.success) {
+                _pendingOtpEmail.value = email.trim().lowercase()
+                _pendingOtpDemoCode.value = res.demoCode
+                _pendingOtpReason.value = res.message
+                _snackbarMessage.value = res.message
+                onSent()
+            } else {
+                _authError.value = res.message
+            }
+        }
+    }
+
+    fun verifyOwnershipOtp(email: String, code: String, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            _authError.value = null
+            repository.verifyOwnershipOtp(email, code).fold(
+                onSuccess = { user ->
+                    _pendingOtpDemoCode.value = null
+                    _pendingOtpReason.value = null
+                    _snackbarMessage.value = "Ownership verified for ${user.email}"
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    _authError.value = err.message ?: "Verification failed"
+                }
+            )
+        }
+    }
+
+    fun markEmailRead(emailId: String) {
+        viewModelScope.launch { repository.markEmailRead(emailId) }
+    }
+
+    fun resolveSecurityEvent(eventId: String) {
+        viewModelScope.launch {
+            repository.resolveSecurityEvent(eventId)
+            _snackbarMessage.value = "Security event acknowledged"
+        }
+    }
+
+    fun lockAccountEmergency() {
+        viewModelScope.launch {
+            repository.lockCurrentAccountEmergency().fold(
+                onSuccess = { _snackbarMessage.value = "Emergency lock enabled & Fraud Alert dispatched" },
+                onFailure = { _snackbarMessage.value = it.message ?: "Failed to lock account" }
+            )
+        }
+    }
+
+    fun adminUnlockUser(targetUserId: String) {
+        viewModelScope.launch {
+            repository.adminUnlockUser(targetUserId).fold(
+                onSuccess = { _snackbarMessage.value = "Fraud lock cleared by Admin" },
+                onFailure = { _snackbarMessage.value = it.message ?: "Unlock failed" }
+            )
         }
     }
 
@@ -547,6 +701,7 @@ class VerveViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut(onDone: () -> Unit) {
         viewModelScope.launch {
+            GoogleAuthManager.signOutFirebaseAndCredentials(getApplication())
             repository.signOut()
             _snackbarMessage.value = "Signed out of Verve"
             onDone()

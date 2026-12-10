@@ -47,7 +47,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import com.example.security.GoogleAuthManager
+import com.example.security.VerifiedGoogleIdentity
+import com.example.ui.components.SecureScreenEffect
+import com.example.ui.components.StatusPill
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -55,9 +70,12 @@ fun LoginScreen(
     errorMessage: String?,
     onBack: () -> Unit,
     onLogin: (String, String) -> Unit,
+    onGoogleAuthSuccess: (VerifiedGoogleIdentity) -> Unit = {},
+    onGoogleAuthError: (String) -> Unit = {},
     onForgotPassword: () -> Unit,
     onNavigateSignUp: () -> Unit
 ) {
+    SecureScreenEffect()
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -142,6 +160,23 @@ fun LoginScreen(
                 Text("Sign In", fontWeight = FontWeight.SemiBold)
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                HorizontalDivider(modifier = Modifier.weight(1f))
+                Text("OR", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider(modifier = Modifier.weight(1f))
+            }
+
+            GoogleAuthActionButton(
+                label = "Continue with Google",
+                testTag = "login_google_button",
+                onAuthSuccess = onGoogleAuthSuccess,
+                onAuthError = onGoogleAuthError
+            )
+
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "Quick-Fill Role Accounts",
@@ -210,8 +245,17 @@ fun SignUpScreen(
         acceptedLegal: Boolean,
         marketingOptIn: Boolean
     ) -> Unit,
+    onGoogleSignUp: (
+        identity: VerifiedGoogleIdentity,
+        registerAsMerchant: Boolean,
+        storeName: String,
+        acceptedLegal: Boolean,
+        marketingOptIn: Boolean
+    ) -> Unit = { _, _, _, _, _ -> },
+    onGoogleAuthError: (String) -> Unit = {},
     onNavigateLogin: () -> Unit
 ) {
+    SecureScreenEffect()
     var fullName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -451,6 +495,34 @@ fun SignUpScreen(
                 )
             }
 
+            GoogleAuthActionButton(
+                label = "Sign Up with Google",
+                testTag = "signup_google_button",
+                onValidateBeforeLaunch = {
+                    when {
+                        !acceptedLegal -> {
+                            localError = "Please accept Privacy Policy & Terms before Google Sign-Up"
+                            false
+                        }
+                        registerAsMerchant && storeName.trim().length < 3 -> {
+                            localError = "Enter a store name (at least 3 characters)"
+                            false
+                        }
+                        else -> {
+                            localError = null
+                            true
+                        }
+                    }
+                },
+                onAuthSuccess = { identity ->
+                    onGoogleSignUp(identity, registerAsMerchant, storeName.trim(), acceptedLegal, marketingOptIn)
+                },
+                onAuthError = { err ->
+                    localError = err
+                    onGoogleAuthError(err)
+                }
+            )
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 TextButton(onClick = onNavigateLogin) {
                     Text("Already have an account? Sign in")
@@ -534,6 +606,7 @@ fun PasswordResetScreen(
     onBack: () -> Unit,
     onResetPassword: (String, String, String) -> Unit
 ) {
+    SecureScreenEffect()
     var email by remember(prefilledEmail) { mutableStateOf(prefilledEmail) }
     var otp by remember { mutableStateOf(demoOtpHint ?: "") }
     var newPassword by remember { mutableStateOf("") }
@@ -655,5 +728,159 @@ private fun ErrorBanner(message: String) {
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(12.dp)
         )
+    }
+}
+
+@Composable
+fun GoogleAuthActionButton(
+    label: String,
+    testTag: String,
+    onValidateBeforeLaunch: () -> Boolean = { true },
+    onAuthSuccess: (VerifiedGoogleIdentity) -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var isLoading by remember { mutableStateOf(false) }
+
+    OutlinedButton(
+        onClick = {
+            if (!onValidateBeforeLaunch()) return@OutlinedButton
+            isLoading = true
+            GoogleAuthManager.onGoogleSignInClicked(
+                context = context,
+                credentialManager = credentialManager,
+                scope = scope,
+                onAuthSuccess = { identity ->
+                    isLoading = false
+                    onAuthSuccess(identity)
+                },
+                onAuthError = { msg ->
+                    isLoading = false
+                    onAuthError(msg)
+                },
+                onAuthCancelled = {
+                    isLoading = false
+                }
+            )
+        },
+        enabled = !isLoading,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .testTag(testTag)
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+        } else {
+            Icon(Icons.Filled.AccountCircle, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(label, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OtpVerificationScreen(
+    email: String,
+    purpose: String,
+    reason: String?,
+    demoOtpHint: String?,
+    errorMessage: String?,
+    onBack: () -> Unit,
+    onVerifyOtp: (String, String) -> Unit,
+    onResendOtp: (String, String) -> Unit
+) {
+    SecureScreenEffect()
+    var otpCode by remember { mutableStateOf("") }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Verify Ownership") },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("otp_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                StatusPill(label = "OWNERSHIP CHALLENGE", color = MaterialTheme.colorScheme.secondary)
+            }
+            Text("Confirm Account Ownership", style = MaterialTheme.typography.headlineLarge)
+            Text(
+                text = reason ?: "We sent a custom 6-digit Verve security email to $email. Enter the code below within 5 minutes.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (demoOtpHint != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Email Outbox Preview Code: $demoOtpHint (check Security Inbox for full branded email)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = otpCode,
+                onValueChange = { otpCode = it.filter { c -> c.isDigit() }.take(6) },
+                label = { Text("6-Digit Ownership Code") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("otp_code_input")
+            )
+
+            if (errorMessage != null) {
+                ErrorBanner(errorMessage)
+            }
+
+            Button(
+                onClick = { onVerifyOtp(email, otpCode) },
+                enabled = otpCode.length == 6,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .testTag("otp_verify_button")
+            ) {
+                Text("Verify Account Ownership", fontWeight = FontWeight.SemiBold)
+            }
+
+            OutlinedButton(
+                onClick = { onResendOtp(email, purpose) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("otp_resend_button")
+            ) {
+                Text("Resend 6-Digit Code")
+            }
+        }
     }
 }

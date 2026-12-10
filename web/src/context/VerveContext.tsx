@@ -5,14 +5,18 @@ import {
   CartLineItem,
   CatalogSort,
   CurrencyCode,
+  EmailDispatchRecord,
   MobileMoneyProvider,
   Order,
+  OtpChallenge,
+  OtpPurpose,
   PaymentMethodType,
   PriceRangeFilter,
   Product,
   ProductReview,
   RecommendedProduct,
   RouteId,
+  SecurityEvent,
   SubscriptionTier,
   SupportMessage,
   Tenant,
@@ -24,10 +28,12 @@ import {
 } from '../types';
 import {
   INITIAL_AUDIT_LOGS,
+  INITIAL_EMAILS,
   INITIAL_MESSAGES,
   INITIAL_ORDERS,
   INITIAL_PRODUCTS,
   INITIAL_REVIEWS,
+  INITIAL_SECURITY_EVENTS,
   INITIAL_TENANTS,
   INITIAL_USERS,
   LEGAL_POLICIES,
@@ -40,8 +46,29 @@ import {
   rankPersonalized,
   validateMobileMoney
 } from '../lib/commerceEngine';
+import {
+  createOtpChallenge,
+  evaluateCheckoutFraud,
+  evaluateLoginFraud,
+  getBrowserDeviceFingerprint,
+  hashPasswordWithSalt,
+  LOCKOUT_DURATION_MS,
+  MAX_FAILED_AUTH_ATTEMPTS,
+  randomHex,
+  verifyOtpChallenge,
+  verifyPasswordHash
+} from '../lib/securityEngine';
+import {
+  buildFraudAlertEmail,
+  buildOrderArrivalEmail,
+  buildOrderConfirmationEmail,
+  buildOtpEmail,
+  buildSigninEmail,
+  buildSignupEmail
+} from '../lib/emailTemplates';
 
-const STORAGE_KEY = 'verve_web_state_v1';
+const STORAGE_KEY = 'verve_web_state_v2';
+const LEGACY_STORAGE_KEY = 'verve_web_state_v1';
 
 interface PersistedState {
   users: User[];
@@ -54,6 +81,9 @@ interface PersistedState {
   wishlistIds: string[];
   activities: UserActivity[];
   auditLogs: AuditLog[];
+  emails: EmailDispatchRecord[];
+  securityEvents: SecurityEvent[];
+  otpChallenges: OtpChallenge[];
   settings: UserSettings;
 }
 
@@ -68,14 +98,66 @@ const DEFAULT_SETTINGS: UserSettings = {
   loggedInUserId: 'user_demo_01'
 };
 
+type LegacyRawUser = Partial<User> & { password?: string };
+
+function normalizeUserRecord(raw: LegacyRawUser): User {
+  const passwordHash =
+    raw.passwordHash && raw.passwordHash.startsWith('vsha256$')
+      ? raw.passwordHash
+      : hashPasswordWithSalt(raw.password || randomHex(12));
+  return {
+    id: raw.id || `usr_${randomHex(4)}`,
+    fullName: raw.fullName || 'Verve Member',
+    email: (raw.email || '').toLowerCase(),
+    passwordHash,
+    role: raw.role || 'CUSTOMER',
+    tenantId: raw.tenantId ?? null,
+    tier: raw.tier || 'VERVE MEMBER',
+    loyaltyPoints: raw.loyaltyPoints ?? 250,
+    acceptedTermsVersion: raw.acceptedTermsVersion || LEGAL_POLICIES.termsVersion,
+    acceptedPrivacyVersion: raw.acceptedPrivacyVersion || LEGAL_POLICIES.privacyVersion,
+    consentAcceptedAt: raw.consentAcceptedAt ?? Date.now(),
+    marketingOptIn: Boolean(raw.marketingOptIn),
+    savedAddress: raw.savedAddress || '418 Mercer St, Apt 6B',
+    savedCityZip: raw.savedCityZip || 'New York, NY 10013',
+    phone: raw.phone || '+1 (212) 555-0199',
+    defaultCardLast4: raw.defaultCardLast4 || '4242',
+    defaultCardBrand: raw.defaultCardBrand || 'Visa',
+    authProvider: raw.authProvider || 'PASSWORD',
+    googleSubjectId: raw.googleSubjectId ?? null,
+    emailVerified: raw.emailVerified ?? true,
+    ownershipVerified: raw.ownershipVerified ?? true,
+    trustedDeviceFingerprint: raw.trustedDeviceFingerprint || '',
+    failedLoginAttempts: raw.failedLoginAttempts ?? 0,
+    lockedUntil: raw.lockedUntil ?? null,
+    fraudRiskScore: raw.fraudRiskScore ?? 0,
+    accountLocked: Boolean(raw.accountLocked)
+  };
+}
+
 function loadInitialState(): PersistedState {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as PersistedState;
+      const parsed = JSON.parse(raw) as Partial<PersistedState> & { users?: LegacyRawUser[] };
       if (parsed && Array.isArray(parsed.products) && Array.isArray(parsed.users)) {
+        if (localStorage.getItem(LEGACY_STORAGE_KEY)) {
+          localStorage.removeItem(LEGACY_STORAGE_KEY);
+        }
         return {
-          ...parsed,
+          users: parsed.users.map(normalizeUserRecord),
+          tenants: parsed.tenants ?? INITIAL_TENANTS,
+          products: parsed.products,
+          cart: parsed.cart ?? [],
+          orders: parsed.orders ?? INITIAL_ORDERS,
+          messages: parsed.messages ?? INITIAL_MESSAGES,
+          reviews: parsed.reviews ?? INITIAL_REVIEWS,
+          wishlistIds: parsed.wishlistIds ?? [],
+          activities: parsed.activities ?? [],
+          auditLogs: parsed.auditLogs ?? INITIAL_AUDIT_LOGS,
+          emails: parsed.emails ?? INITIAL_EMAILS,
+          securityEvents: parsed.securityEvents ?? INITIAL_SECURITY_EVENTS,
+          otpChallenges: parsed.otpChallenges ?? [],
           settings: { ...DEFAULT_SETTINGS, ...parsed.settings }
         };
       }
@@ -94,6 +176,9 @@ function loadInitialState(): PersistedState {
     wishlistIds: [],
     activities: [],
     auditLogs: INITIAL_AUDIT_LOGS,
+    emails: INITIAL_EMAILS,
+    securityEvents: INITIAL_SECURITY_EVENTS,
+    otpChallenges: [],
     settings: DEFAULT_SETTINGS
   };
 }
@@ -118,6 +203,11 @@ interface VerveContextValue {
   recommendations: RecommendedProduct[];
   recentlyViewedProducts: Product[];
   auditLogs: AuditLog[];
+  emails: EmailDispatchRecord[];
+  unreadEmailCount: number;
+  securityEvents: SecurityEvent[];
+  pendingOtpChallenge: { email: string; purpose: OtpPurpose; demoCode?: string } | null;
+  deviceFingerprint: string;
 
   // Filter / Promo state
   searchQuery: string;
@@ -145,8 +235,8 @@ interface VerveContextValue {
   setCurrency: (code: CurrencyCode) => void;
   updateSetting: <K extends keyof UserSettings>(key: K, value: UserSettings[K]) => void;
 
-  // Auth & Legal
-  login: (email: string, password: string) => { ok: boolean; error?: string };
+  // Auth, Google Ownership, OTP, Fraud & Legal
+  login: (email: string, password: string) => { ok: boolean; requiresOtp?: boolean; error?: string };
   demoLogin: (email: string) => void;
   signUp: (input: {
     fullName: string;
@@ -156,12 +246,28 @@ interface VerveContextValue {
     storeName: string;
     acceptedLegal: boolean;
     marketingOptIn: boolean;
-  }) => { ok: boolean; error?: string };
+  }) => { ok: boolean; requiresOtp?: boolean; error?: string };
+  authenticateWithGoogle: (input: {
+    email: string;
+    fullName: string;
+    googleSubjectId: string;
+    emailVerified: boolean;
+    registerAsMerchant?: boolean;
+    storeName?: string;
+    acceptedLegal?: boolean;
+    marketingOptIn?: boolean;
+  }) => { ok: boolean; requiresOtp?: boolean; requiresConsent?: boolean; error?: string };
+  requestOwnershipOtp: (email: string, purpose?: OtpPurpose) => { ok: boolean; message: string };
+  verifyOwnershipOtp: (email: string, code: string) => { ok: boolean; error?: string };
   signOut: () => void;
   requestPasswordReset: (email: string) => { ok: boolean; demoCode?: string; message: string };
   resetPassword: (email: string, code: string, newPassword: string) => { ok: boolean; error?: string };
   acceptLegalConsent: (marketingOptIn: boolean) => void;
   updateAddress: (address: string, cityZip: string, phone: string) => void;
+  markEmailRead: (emailId: string) => void;
+  resolveSecurityEvent: (eventId: string) => void;
+  lockAccountEmergency: () => void;
+  adminUnlockAccount: (userId: string) => { ok: boolean; error?: string };
 
   // Shopping & Checkout
   openProduct: (productId: string) => void;
@@ -227,7 +333,12 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [sortOption, setSortOption] = useState<CatalogSort>('RECOMMENDED');
   const [appliedPromoCode, setAppliedPromoCode] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [pendingOtpCodes, setPendingOtpCodes] = useState<Record<string, string>>({});
+  const [pendingOtpChallenge, setPendingOtpChallenge] = useState<{
+    email: string;
+    purpose: OtpPurpose;
+    demoCode?: string;
+  } | null>(null);
+  const deviceFingerprint = useMemo(() => getBrowserDeviceFingerprint(), []);
 
   const currentEntry = history[history.length - 1];
   const route = currentEntry.route;
@@ -367,14 +478,149 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const clearPromo = () => setAppliedPromoCode('');
 
-  const login = (email: string, password: string) => {
+  const unreadEmailCount = useMemo(
+    () =>
+      state.emails.filter(
+        (e) =>
+          !e.isRead &&
+          (!currentUser ||
+            currentUser.role === 'ADMIN' ||
+            e.recipientEmail.toLowerCase() === currentUser.email.toLowerCase())
+      ).length,
+    [state.emails, currentUser]
+  );
+
+  const login = (email: string, password: string): { ok: boolean; requiresOtp?: boolean; error?: string } => {
     const clean = email.trim().toLowerCase();
     const user = state.users.find((u) => u.email.toLowerCase() === clean);
     if (!user) return { ok: false, error: `No Verve account found for ${clean}` };
-    if (user.password !== password) return { ok: false, error: 'Incorrect password. Please try again.' };
-    setState((prev) => ({ ...prev, settings: { ...prev.settings, loggedInUserId: user.id } }));
-    showToast(`Signed in as ${user.fullName}`);
-    return { ok: true };
+
+    const nowTs = Date.now();
+    if (user.accountLocked || (user.lockedUntil && user.lockedUntil > nowTs)) {
+      return {
+        ok: false,
+        error: 'Account temporarily locked by Fraud Shield due to suspicious activity. Check Security Inbox or contact Admin.'
+      };
+    }
+
+    const credentialsValid = verifyPasswordHash(password, user.passwordHash);
+    const assessment = evaluateLoginFraud(user, deviceFingerprint, credentialsValid, nowTs);
+
+    if (!credentialsValid) {
+      const nextAttempts = user.failedLoginAttempts + 1;
+      const lockedUntil = assessment.shouldLockAccount ? nowTs + LOCKOUT_DURATION_MS : user.lockedUntil;
+      const secEv: SecurityEvent = {
+        id: `sec_${nowTs}_${randomHex(3)}`,
+        userId: user.id,
+        email: clean,
+        eventType: assessment.shouldLockAccount ? 'BRUTE_FORCE_LOCKOUT' : 'FAILED_LOGIN_ATTEMPT',
+        severity: assessment.severity,
+        riskScore: assessment.riskScore,
+        description: assessment.reasons.join(' • '),
+        deviceFingerprint,
+        resolved: false,
+        createdAt: nowTs
+      };
+      const fraudMail = assessment.shouldLockAccount
+        ? buildFraudAlertEmail({
+            email: user.email,
+            fullName: user.fullName,
+            reason: `5 consecutive failed sign-in attempts detected from device ${deviceFingerprint}. Account locked for 15 minutes.`,
+            riskScore: assessment.riskScore,
+            deviceFingerprint,
+            accountLocked: true
+          })
+        : null;
+
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === user.id
+            ? {
+                ...u,
+                failedLoginAttempts: nextAttempts,
+                lockedUntil,
+                accountLocked: assessment.shouldLockAccount ? true : u.accountLocked,
+                fraudRiskScore: assessment.riskScore
+              }
+            : u
+        ),
+        securityEvents: [secEv, ...prev.securityEvents],
+        emails: fraudMail ? [fraudMail, ...prev.emails] : prev.emails
+      }));
+
+      return {
+        ok: false,
+        error: assessment.shouldLockAccount
+          ? 'Too many failed attempts. Account locked for 15 minutes and Fraud Alert email dispatched.'
+          : `Incorrect password (${nextAttempts}/${MAX_FAILED_AUTH_ATTEMPTS} attempts before lock).`
+      };
+    }
+
+    const unrecognizedDevice =
+      Boolean(user.trustedDeviceFingerprint) && user.trustedDeviceFingerprint !== deviceFingerprint;
+    const needsOtp = assessment.requiresOtpChallenge;
+    const signinMail = buildSigninEmail({
+      email: user.email,
+      fullName: user.fullName,
+      method: user.authProvider,
+      deviceFingerprint,
+      recognizedDevice: !unrecognizedDevice
+    });
+
+    const newEmails: EmailDispatchRecord[] = [signinMail];
+    const newChallenges: OtpChallenge[] = [...state.otpChallenges];
+    const newSecEvents: SecurityEvent[] = [];
+
+    if (needsOtp) {
+      const purpose: OtpPurpose = unrecognizedDevice ? 'SUSPICIOUS_LOGIN' : 'ACCOUNT_OWNERSHIP';
+      const { code, challenge } = createOtpChallenge(user.email, purpose, nowTs);
+      newChallenges.unshift(challenge);
+      newEmails.unshift(
+        buildOtpEmail({
+          email: user.email,
+          fullName: user.fullName,
+          otpCode: code,
+          purpose: unrecognizedDevice ? 'New Device Ownership Check' : 'Account Ownership Verification'
+        })
+      );
+      setPendingOtpChallenge({ email: user.email, purpose, demoCode: code });
+      if (unrecognizedDevice) {
+        newSecEvents.push({
+          id: `sec_${nowTs}_${randomHex(3)}`,
+          userId: user.id,
+          email: user.email,
+          eventType: 'UNRECOGNIZED_DEVICE_LOGIN',
+          severity: 'MEDIUM',
+          riskScore: assessment.riskScore,
+          description: `Sign-in from new device ${deviceFingerprint}; OTP ownership check issued.`,
+          deviceFingerprint,
+          resolved: false,
+          createdAt: nowTs
+        });
+      }
+    }
+
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === user.id
+          ? {
+              ...u,
+              failedLoginAttempts: 0,
+              lockedUntil: null,
+              trustedDeviceFingerprint: u.trustedDeviceFingerprint || deviceFingerprint
+            }
+          : u
+      ),
+      emails: [...newEmails, ...prev.emails],
+      otpChallenges: newChallenges,
+      securityEvents: [...newSecEvents, ...prev.securityEvents],
+      settings: { ...prev.settings, loggedInUserId: user.id }
+    }));
+
+    showToast(needsOtp ? 'Sign-in verified — complete 6-digit OTP ownership check' : `Signed in as ${user.fullName}`);
+    return { ok: true, requiresOtp: needsOtp };
   };
 
   const demoLogin = (email: string) => {
@@ -393,7 +639,7 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     storeName: string;
     acceptedLegal: boolean;
     marketingOptIn: boolean;
-  }) => {
+  }): { ok: boolean; requiresOtp?: boolean; error?: string } => {
     if (!input.acceptedLegal) {
       return { ok: false, error: 'You must accept the Privacy Policy and Terms of Service to register' };
     }
@@ -404,8 +650,8 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
       return { ok: false, error: 'Enter a valid email address' };
     }
-    if (input.password.length < 6) {
-      return { ok: false, error: 'Password must be at least 6 characters' };
+    if (input.password.length < 8) {
+      return { ok: false, error: 'Password must be at least 8 characters for account hardening' };
     }
     if (input.registerAsMerchant && cleanStore.length < 3) {
       return { ok: false, error: 'Enter a store name (at least 3 characters)' };
@@ -415,19 +661,19 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const nowTs = Date.now();
-    const userId = `usr_${Math.random().toString(36).slice(2, 10)}`;
+    const userId = `usr_${randomHex(5)}`;
     let tenantId: string | null = null;
     let newTenant: Tenant | null = null;
     let starterProducts: Product[] = [];
 
     if (input.registerAsMerchant) {
-      tenantId = `tenant_${Math.random().toString(36).slice(2, 10)}`;
+      tenantId = `tenant_${randomHex(5)}`;
       const slug = cleanStore.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'store';
       newTenant = {
         id: tenantId,
         ownerUserId: userId,
         storeName: cleanStore,
-        slug: `${slug}-${Math.random().toString(36).slice(2, 6)}`,
+        slug: `${slug}-${randomHex(2)}`,
         subscriptionTier: 'STARTER',
         maxSkuSlots: 5,
         maxUnitCapacity: 50,
@@ -436,7 +682,7 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
       starterProducts = [
         {
-          id: `prod_${Math.random().toString(36).slice(2, 9)}`,
+          id: `prod_${randomHex(4)}`,
           tenantId,
           name: `${cleanStore} Desk Hub`,
           brand: cleanStore,
@@ -456,7 +702,7 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           tags: ['home', 'starter', slug]
         },
         {
-          id: `prod_${Math.random().toString(36).slice(2, 9)}`,
+          id: `prod_${randomHex(4)}`,
           tenantId,
           name: `${cleanStore} Studio Audio`,
           brand: cleanStore,
@@ -478,12 +724,25 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ];
     }
 
-    // Security: self-signup never assigns ADMIN role
+    const { code, challenge } = createOtpChallenge(cleanEmail, 'ACCOUNT_OWNERSHIP', nowTs);
+    const welcomeMail = buildSignupEmail({
+      email: cleanEmail,
+      fullName: cleanName,
+      authProvider: 'PASSWORD',
+      role: input.registerAsMerchant ? 'MERCHANT' : 'CUSTOMER'
+    });
+    const otpMail = buildOtpEmail({
+      email: cleanEmail,
+      fullName: cleanName,
+      otpCode: code,
+      purpose: 'Account Ownership Verification'
+    });
+
     const newUser: User = {
       id: userId,
       fullName: cleanName,
       email: cleanEmail,
-      password: input.password,
+      passwordHash: hashPasswordWithSalt(input.password),
       role: input.registerAsMerchant ? 'MERCHANT' : 'CUSTOMER',
       tenantId,
       tier: input.registerAsMerchant ? 'STARTER STORE' : 'VERVE MEMBER',
@@ -496,7 +755,16 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       savedCityZip: 'New York, NY 10013',
       phone: '+1 (212) 555-0199',
       defaultCardLast4: '4242',
-      defaultCardBrand: 'Visa'
+      defaultCardBrand: 'Visa',
+      authProvider: 'PASSWORD',
+      googleSubjectId: null,
+      emailVerified: false,
+      ownershipVerified: false,
+      trustedDeviceFingerprint: deviceFingerprint,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      fraudRiskScore: 5,
+      accountLocked: false
     };
 
     const consentAudit: AuditLog = {
@@ -508,23 +776,400 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createdAt: nowTs
     };
 
+    setPendingOtpChallenge({ email: cleanEmail, purpose: 'ACCOUNT_OWNERSHIP', demoCode: code });
     setState((prev) => ({
       ...prev,
       users: [...prev.users, newUser],
       tenants: newTenant ? [...prev.tenants, newTenant] : prev.tenants,
       products: starterProducts.length ? [...starterProducts, ...prev.products] : prev.products,
       auditLogs: [consentAudit, ...prev.auditLogs],
+      emails: [otpMail, welcomeMail, ...prev.emails],
+      otpChallenges: [challenge, ...prev.otpChallenges],
       settings: { ...prev.settings, loggedInUserId: newUser.id }
     }));
-    showToast(
-      input.registerAsMerchant
-        ? `Welcome ${cleanName}! ${cleanStore} storefront launched with 250 loyalty pts.`
-        : `Welcome ${cleanName}! Account created (+250 loyalty pts).`
-    );
+    showToast(`Welcome ${cleanName}! Check your Security Inbox for your 6-digit ownership OTP.`);
+    return { ok: true, requiresOtp: true };
+  };
+
+  const authenticateWithGoogle = (input: {
+    email: string;
+    fullName: string;
+    googleSubjectId: string;
+    emailVerified: boolean;
+    registerAsMerchant?: boolean;
+    storeName?: string;
+    acceptedLegal?: boolean;
+    marketingOptIn?: boolean;
+  }): { ok: boolean; requiresOtp?: boolean; requiresConsent?: boolean; error?: string } => {
+    const cleanEmail = input.email.trim().toLowerCase();
+    const cleanName = input.fullName.trim() || 'Google Member';
+    const cleanSub = input.googleSubjectId.trim();
+    const nowTs = Date.now();
+
+    if (!cleanEmail.includes('@') || !cleanSub) {
+      return { ok: false, error: 'Invalid Google identity payload' };
+    }
+
+    if (!input.emailVerified) {
+      const fraudMail = buildFraudAlertEmail({
+        email: cleanEmail,
+        fullName: cleanName,
+        reason: 'Google sign-in rejected because Google reported email_verified = false for this account.',
+        riskScore: 72,
+        deviceFingerprint,
+        accountLocked: false
+      });
+      const ev: SecurityEvent = {
+        id: `sec_${nowTs}_${randomHex(3)}`,
+        userId: null,
+        email: cleanEmail,
+        eventType: 'UNVERIFIED_GOOGLE_EMAIL',
+        severity: 'HIGH',
+        riskScore: 72,
+        description: `Rejected unverified Google account attempt for ${cleanEmail}`,
+        deviceFingerprint,
+        resolved: false,
+        createdAt: nowTs
+      };
+      setState((prev) => ({
+        ...prev,
+        emails: [fraudMail, ...prev.emails],
+        securityEvents: [ev, ...prev.securityEvents]
+      }));
+      return { ok: false, error: 'Google email is unverified. Only verified Google accounts can access Verve.' };
+    }
+
+    const existing = state.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (existing) {
+      if (existing.accountLocked || (existing.lockedUntil && existing.lockedUntil > nowTs)) {
+        return { ok: false, error: 'Account is currently locked by Fraud Shield.' };
+      }
+      if (existing.googleSubjectId && existing.googleSubjectId !== cleanSub) {
+        const fraudMail = buildFraudAlertEmail({
+          email: existing.email,
+          fullName: existing.fullName,
+          reason: `Account takeover protection triggered: Google Subject ID mismatch (${cleanSub.slice(0, 8)} != registered subject). Account locked.`,
+          riskScore: 95,
+          deviceFingerprint,
+          accountLocked: true
+        });
+        const ev: SecurityEvent = {
+          id: `sec_${nowTs}_${randomHex(3)}`,
+          userId: existing.id,
+          email: existing.email,
+          eventType: 'GOOGLE_SUB_MISMATCH',
+          severity: 'CRITICAL',
+          riskScore: 95,
+          description: 'Google Subject ID mismatch detected during sign-in; account automatically frozen.',
+          deviceFingerprint,
+          resolved: false,
+          createdAt: nowTs
+        };
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === existing.id ? { ...u, accountLocked: true, fraudRiskScore: 95 } : u
+          ),
+          emails: [fraudMail, ...prev.emails],
+          securityEvents: [ev, ...prev.securityEvents]
+        }));
+        return {
+          ok: false,
+          error: 'Google account ownership mismatch detected! Account frozen and Fraud Alert email sent.'
+        };
+      }
+
+      const unrecognizedDevice =
+        Boolean(existing.trustedDeviceFingerprint) && existing.trustedDeviceFingerprint !== deviceFingerprint;
+      const needsOtp = !existing.ownershipVerified || unrecognizedDevice || !existing.googleSubjectId;
+      const signinMail = buildSigninEmail({
+        email: existing.email,
+        fullName: existing.fullName,
+        method: 'GOOGLE',
+        deviceFingerprint,
+        recognizedDevice: !unrecognizedDevice
+      });
+      const newEmails: EmailDispatchRecord[] = [signinMail];
+      const nextChallenges = [...state.otpChallenges];
+
+      if (needsOtp) {
+        const { code, challenge } = createOtpChallenge(existing.email, 'GOOGLE_OWNERSHIP', nowTs);
+        nextChallenges.unshift(challenge);
+        newEmails.unshift(
+          buildOtpEmail({
+            email: existing.email,
+            fullName: existing.fullName,
+            otpCode: code,
+            purpose: 'Google Account Ownership Confirmation'
+          })
+        );
+        setPendingOtpChallenge({ email: existing.email, purpose: 'GOOGLE_OWNERSHIP', demoCode: code });
+      }
+
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === existing.id
+            ? {
+                ...u,
+                googleSubjectId: u.googleSubjectId || cleanSub,
+                authProvider: 'GOOGLE',
+                emailVerified: true,
+                failedLoginAttempts: 0
+              }
+            : u
+        ),
+        emails: [...newEmails, ...prev.emails],
+        otpChallenges: nextChallenges,
+        settings: { ...prev.settings, loggedInUserId: existing.id }
+      }));
+
+      showToast(needsOtp ? 'Google verified — enter 6-digit OTP to confirm account ownership' : `Welcome back, ${existing.fullName}`);
+      return { ok: true, requiresOtp: needsOtp };
+    }
+
+    // New user via Google Sign-Up requires legal consent
+    if (!input.acceptedLegal) {
+      return {
+        ok: false,
+        requiresConsent: true,
+        error: 'Accept the Privacy Policy and Terms of Service to complete Google Sign-Up.'
+      };
+    }
+
+    const userId = `usr_${randomHex(5)}`;
+    const wantsMerchant = Boolean(input.registerAsMerchant && input.storeName && input.storeName.trim().length >= 3);
+    const cleanStore = input.storeName?.trim() || '';
+    let tenantId: string | null = null;
+    let newTenant: Tenant | null = null;
+    let starterProducts: Product[] = [];
+
+    if (wantsMerchant) {
+      tenantId = `tenant_${randomHex(5)}`;
+      const slug = cleanStore.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'store';
+      newTenant = {
+        id: tenantId,
+        ownerUserId: userId,
+        storeName: cleanStore,
+        slug: `${slug}-${randomHex(2)}`,
+        subscriptionTier: 'STARTER',
+        maxSkuSlots: 5,
+        maxUnitCapacity: 50,
+        monthlyFeeUsd: 0,
+        status: 'ACTIVE'
+      };
+      starterProducts = [
+        {
+          id: `prod_${randomHex(4)}`,
+          tenantId,
+          name: `${cleanStore} Essential Drop`,
+          brand: cleanStore,
+          category: 'Accessories',
+          price: 139,
+          originalPrice: null,
+          rating: 4.9,
+          reviewCount: 1,
+          stockCount: 10,
+          description: `Launch release from ${cleanStore}.`,
+          highlights: ['Google Verified Store', 'Fast Dispatch'],
+          colors: ['Obsidian'],
+          sizes: ['One Size'],
+          imageUrl: '/images/img_hero_editorial.jpg',
+          accentHex: '#4F7BFF',
+          isFeatured: false,
+          tags: ['starter', slug]
+        }
+      ];
+    }
+
+    const newUser: User = {
+      id: userId,
+      fullName: cleanName,
+      email: cleanEmail,
+      passwordHash: hashPasswordWithSalt(randomHex(24)),
+      role: wantsMerchant ? 'MERCHANT' : 'CUSTOMER',
+      tenantId,
+      tier: wantsMerchant ? 'STARTER STORE' : 'VERVE MEMBER',
+      loyaltyPoints: 250,
+      acceptedTermsVersion: LEGAL_POLICIES.termsVersion,
+      acceptedPrivacyVersion: LEGAL_POLICIES.privacyVersion,
+      consentAcceptedAt: nowTs,
+      marketingOptIn: Boolean(input.marketingOptIn),
+      savedAddress: '418 Mercer St, Apt 6B',
+      savedCityZip: 'New York, NY 10013',
+      phone: '+1 (212) 555-0199',
+      defaultCardLast4: '4242',
+      defaultCardBrand: 'Visa',
+      authProvider: 'GOOGLE',
+      googleSubjectId: cleanSub,
+      emailVerified: true,
+      ownershipVerified: false,
+      trustedDeviceFingerprint: deviceFingerprint,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      fraudRiskScore: 2,
+      accountLocked: false
+    };
+
+    const { code, challenge } = createOtpChallenge(cleanEmail, 'GOOGLE_OWNERSHIP', nowTs);
+    const welcomeMail = buildSignupEmail({
+      email: cleanEmail,
+      fullName: cleanName,
+      authProvider: 'GOOGLE',
+      role: newUser.role
+    });
+    const otpMail = buildOtpEmail({
+      email: cleanEmail,
+      fullName: cleanName,
+      otpCode: code,
+      purpose: 'Google Account Ownership Confirmation'
+    });
+
+    setPendingOtpChallenge({ email: cleanEmail, purpose: 'GOOGLE_OWNERSHIP', demoCode: code });
+    setState((prev) => ({
+      ...prev,
+      users: [...prev.users, newUser],
+      tenants: newTenant ? [...prev.tenants, newTenant] : prev.tenants,
+      products: starterProducts.length ? [...starterProducts, ...prev.products] : prev.products,
+      emails: [otpMail, welcomeMail, ...prev.emails],
+      otpChallenges: [challenge, ...prev.otpChallenges],
+      auditLogs: [
+        {
+          id: `aud_${nowTs}`,
+          actorUserId: userId,
+          action: 'GOOGLE_SIGNUP_CONSENT',
+          targetId: cleanEmail,
+          details: `Google subject ${cleanSub.slice(0, 8)} accepted Privacy & Terms v${LEGAL_POLICIES.termsVersion}`,
+          createdAt: nowTs
+        },
+        ...prev.auditLogs
+      ],
+      settings: { ...prev.settings, loggedInUserId: userId }
+    }));
+
+    showToast('Google account created! Complete the 6-digit OTP ownership check.');
+    return { ok: true, requiresOtp: true };
+  };
+
+  const requestOwnershipOtp = (email: string, purpose: OtpPurpose = 'ACCOUNT_OWNERSHIP') => {
+    const clean = email.trim().toLowerCase();
+    const user = state.users.find((u) => u.email.toLowerCase() === clean);
+    if (!user) return { ok: false, message: `No account found for ${clean}` };
+    const nowTs = Date.now();
+    const { code, challenge } = createOtpChallenge(clean, purpose, nowTs);
+    const otpMail = buildOtpEmail({
+      email: clean,
+      fullName: user.fullName,
+      otpCode: code,
+      purpose: purpose.replace('_', ' ')
+    });
+    setPendingOtpChallenge({ email: clean, purpose, demoCode: code });
+    setState((prev) => ({
+      ...prev,
+      otpChallenges: [challenge, ...prev.otpChallenges.filter((c) => c.email !== clean || c.verified)],
+      emails: [otpMail, ...prev.emails]
+    }));
+    showToast(`New 6-digit OTP sent to ${clean} (view in Security Inbox)`);
+    return { ok: true, message: `6-digit ownership verification code sent to ${clean}` };
+  };
+
+  const verifyOwnershipOtp = (email: string, code: string): { ok: boolean; error?: string } => {
+    const clean = email.trim().toLowerCase();
+    const nowTs = Date.now();
+    const challenge = state.otpChallenges.find((c) => c.email === clean && !c.verified);
+    if (!challenge) {
+      return { ok: false, error: 'No active OTP challenge found. Request a new 6-digit code.' };
+    }
+    const res = verifyOtpChallenge(challenge, code, nowTs);
+    if (!res.ok) {
+      const locked = Boolean(res.locked);
+      const user = state.users.find((u) => u.email.toLowerCase() === clean);
+      const fraudMail =
+        locked && user
+          ? buildFraudAlertEmail({
+              email: user.email,
+              fullName: user.fullName,
+              reason: 'OTP brute-force threshold (5 failed verification codes) reached. Account protected.',
+              riskScore: 90,
+              deviceFingerprint,
+              accountLocked: true
+            })
+          : null;
+
+      setState((prev) => ({
+        ...prev,
+        otpChallenges: prev.otpChallenges.map((c) =>
+          c.id === challenge.id ? { ...c, attempts: c.attempts + 1 } : c
+        ),
+        users:
+          locked && user
+            ? prev.users.map((u) =>
+                u.id === user.id
+                  ? { ...u, accountLocked: true, lockedUntil: nowTs + LOCKOUT_DURATION_MS, fraudRiskScore: 90 }
+                  : u
+              )
+            : prev.users,
+        emails: fraudMail ? [fraudMail, ...prev.emails] : prev.emails,
+        securityEvents: locked
+          ? [
+              {
+                id: `sec_${nowTs}_${randomHex(3)}`,
+                userId: user?.id ?? null,
+                email: clean,
+                eventType: 'OTP_BRUTE_FORCE_LOCK',
+                severity: 'HIGH',
+                riskScore: 90,
+                description: '5 failed OTP ownership attempts triggered automatic account lock.',
+                deviceFingerprint,
+                resolved: false,
+                createdAt: nowTs
+              },
+              ...prev.securityEvents
+            ]
+          : prev.securityEvents
+      }));
+      if (res.expired) return { ok: false, error: 'OTP expired (5-minute limit). Request a new code.' };
+      if (locked) return { ok: false, error: 'Too many failed OTP attempts. Account locked and Fraud Alert sent.' };
+      return { ok: false, error: `Invalid 6-digit code (${res.remainingAttempts} attempts remaining).` };
+    }
+
+    setPendingOtpChallenge(null);
+    setState((prev) => ({
+      ...prev,
+      otpChallenges: prev.otpChallenges.map((c) => (c.id === challenge.id ? { ...c, verified: true } : c)),
+      users: prev.users.map((u) =>
+        u.email.toLowerCase() === clean
+          ? {
+              ...u,
+              ownershipVerified: true,
+              emailVerified: true,
+              trustedDeviceFingerprint: deviceFingerprint,
+              failedLoginAttempts: 0
+            }
+          : u
+      ),
+      securityEvents: [
+        {
+          id: `sec_${nowTs}_${randomHex(3)}`,
+          userId: prev.users.find((u) => u.email.toLowerCase() === clean)?.id ?? null,
+          email: clean,
+          eventType: 'OWNERSHIP_VERIFIED',
+          severity: 'LOW',
+          riskScore: 0,
+          description: `Confirmed ownership & bound trusted device ${deviceFingerprint}.`,
+          deviceFingerprint,
+          resolved: true,
+          createdAt: nowTs
+        },
+        ...prev.securityEvents
+      ]
+    }));
+    showToast('Account ownership confirmed!');
     return { ok: true };
   };
 
   const signOut = () => {
+    setPendingOtpChallenge(null);
     setState((prev) => ({ ...prev, settings: { ...prev.settings, loggedInUserId: null } }));
     showToast('Signed out');
   };
@@ -533,29 +1178,125 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const clean = email.trim().toLowerCase();
     const user = state.users.find((u) => u.email.toLowerCase() === clean);
     if (!user) return { ok: false, message: `No account found for ${clean}` };
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    setPendingOtpCodes((prev) => ({ ...prev, [clean]: code }));
-    return { ok: true, demoCode: code, message: `6-digit verification code sent to ${clean}` };
+    const nowTs = Date.now();
+    const { code, challenge } = createOtpChallenge(clean, 'PASSWORD_RESET', nowTs);
+    const otpMail = buildOtpEmail({
+      email: clean,
+      fullName: user.fullName,
+      otpCode: code,
+      purpose: 'Password Reset Confirmation'
+    });
+    setState((prev) => ({
+      ...prev,
+      otpChallenges: [challenge, ...prev.otpChallenges.filter((c) => c.email !== clean || c.verified)],
+      emails: [otpMail, ...prev.emails]
+    }));
+    return { ok: true, demoCode: code, message: `6-digit verification code dispatched to ${clean} (Security Inbox)` };
   };
 
   const resetPassword = (email: string, code: string, newPassword: string) => {
     const clean = email.trim().toLowerCase();
-    if (pendingOtpCodes[clean] !== code.trim()) {
-      return { ok: false, error: 'Invalid or expired 6-digit verification code' };
+    const challenge = state.otpChallenges.find(
+      (c) => c.email === clean && c.purpose === 'PASSWORD_RESET' && !c.verified
+    );
+    if (!challenge) {
+      return { ok: false, error: 'No active password reset code found' };
     }
-    if (newPassword.length < 6) {
-      return { ok: false, error: 'New password must be at least 6 characters' };
+    const verify = verifyOtpChallenge(challenge, code);
+    if (!verify.ok) {
+      return { ok: false, error: verify.expired ? 'Code expired (5 min TTL)' : 'Invalid verification code' };
     }
+    if (newPassword.length < 8) {
+      return { ok: false, error: 'New password must be at least 8 characters' };
+    }
+    const nextHash = hashPasswordWithSalt(newPassword);
     setState((prev) => ({
       ...prev,
-      users: prev.users.map((u) => (u.email.toLowerCase() === clean ? { ...u, password: newPassword } : u))
+      otpChallenges: prev.otpChallenges.map((c) => (c.id === challenge.id ? { ...c, verified: true } : c)),
+      users: prev.users.map((u) =>
+        u.email.toLowerCase() === clean ? { ...u, passwordHash: nextHash, failedLoginAttempts: 0 } : u
+      )
     }));
-    setPendingOtpCodes((prev) => {
-      const copy = { ...prev };
-      delete copy[clean];
-      return copy;
-    });
     showToast('Password updated. Sign in with your new password.');
+    return { ok: true };
+  };
+
+  const markEmailRead = (emailId: string) => {
+    setState((prev) => ({
+      ...prev,
+      emails: prev.emails.map((e) => (e.id === emailId ? { ...e, isRead: true } : e))
+    }));
+  };
+
+  const resolveSecurityEvent = (eventId: string) => {
+    setState((prev) => ({
+      ...prev,
+      securityEvents: prev.securityEvents.map((ev) => (ev.id === eventId ? { ...ev, resolved: true } : ev))
+    }));
+    showToast('Security alert marked resolved');
+  };
+
+  const lockAccountEmergency = () => {
+    if (!currentUser) return;
+    const nowTs = Date.now();
+    const alertMail = buildFraudAlertEmail({
+      email: currentUser.email,
+      fullName: currentUser.fullName,
+      reason: 'Emergency account freeze initiated by account owner. Checkout and sign-ins suspended until admin review.',
+      riskScore: 95,
+      deviceFingerprint,
+      accountLocked: true
+    });
+    const ev: SecurityEvent = {
+      id: `sec_${nowTs}_${randomHex(3)}`,
+      userId: currentUser.id,
+      email: currentUser.email,
+      eventType: 'OWNER_EMERGENCY_LOCK',
+      severity: 'CRITICAL',
+      riskScore: 95,
+      description: 'Account owner triggered emergency self-lock.',
+      deviceFingerprint,
+      resolved: false,
+      createdAt: nowTs
+    };
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id ? { ...u, accountLocked: true, fraudRiskScore: 95 } : u
+      ),
+      emails: [alertMail, ...prev.emails],
+      securityEvents: [ev, ...prev.securityEvents]
+    }));
+    showToast('Account frozen by Emergency Shield');
+  };
+
+  const adminUnlockAccount = (userId: string) => {
+    if (currentUser?.role !== 'ADMIN') {
+      return { ok: false, error: 'Forbidden: Admin privileges required' };
+    }
+    const target = state.users.find((u) => u.id === userId);
+    if (!target) return { ok: false, error: 'User not found' };
+    const nowTs = Date.now();
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === userId
+          ? { ...u, accountLocked: false, lockedUntil: null, failedLoginAttempts: 0, fraudRiskScore: 10 }
+          : u
+      ),
+      auditLogs: [
+        {
+          id: `aud_${nowTs}`,
+          actorUserId: currentUser.id,
+          action: 'ADMIN_UNLOCKED_ACCOUNT',
+          targetId: target.email,
+          details: `Cleared fraud lockout for ${target.email}`,
+          createdAt: nowTs
+        },
+        ...prev.auditLogs
+      ]
+    }));
+    showToast(`Unlocked ${target.email}`);
     return { ok: true };
   };
 
@@ -730,6 +1471,12 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     momoPin: string;
   }): { ok: boolean; order?: Order; error?: string } => {
     if (!currentUser) return { ok: false, error: 'Sign in required to place an order' };
+    if (currentUser.accountLocked) {
+      return { ok: false, error: 'Checkout blocked: your account is locked by Fraud Shield.' };
+    }
+    if (!currentUser.ownershipVerified) {
+      return { ok: false, error: 'Complete 6-digit account ownership OTP verification before checking out.' };
+    }
     if (cartLines.length === 0) return { ok: false, error: 'Your bag is empty' };
     const cleanAddress = input.shippingAddress.trim();
     if (cleanAddress.length < 6) return { ok: false, error: 'Enter a valid shipping address' };
@@ -744,9 +1491,49 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    const totals = calculateOrderTotals(cartLines, appliedPromoCode, input.deliverySpeed, currentUser.loyaltyPoints);
+    const nowTs = Date.now();
+    const checkoutFraud = evaluateCheckoutFraud(currentUser, state.orders, totals.totalAmount, nowTs);
+    if (checkoutFraud.shouldLockAccount) {
+      const fraudMail = buildFraudAlertEmail({
+        email: currentUser.email,
+        fullName: currentUser.fullName,
+        reason: checkoutFraud.reasons.join(' • '),
+        riskScore: checkoutFraud.riskScore,
+        deviceFingerprint,
+        accountLocked: true
+      });
+      const ev: SecurityEvent = {
+        id: `sec_${nowTs}_${randomHex(3)}`,
+        userId: currentUser.id,
+        email: currentUser.email,
+        eventType: 'CHECKOUT_FRAUD_BLOCK',
+        severity: checkoutFraud.severity,
+        riskScore: checkoutFraud.riskScore,
+        description: checkoutFraud.reasons.join(' • '),
+        deviceFingerprint,
+        resolved: false,
+        createdAt: nowTs
+      };
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === currentUser.id
+            ? { ...u, accountLocked: true, fraudRiskScore: checkoutFraud.riskScore }
+            : u
+        ),
+        emails: [fraudMail, ...prev.emails],
+        securityEvents: [ev, ...prev.securityEvents]
+      }));
+      return {
+        ok: false,
+        error: `Checkout blocked by Fraud Shield: ${checkoutFraud.reasons[0]}`
+      };
+    }
+
     let paymentBrand = currentUser.defaultCardBrand;
     let paymentLast4 = currentUser.defaultCardLast4;
-    let paymentRef = `pi_${Math.random().toString(36).slice(2, 12)}`;
+    let paymentRef = `pi_${randomHex(5)}`;
 
     if (input.paymentMethod === 'STRIPE_CARD') {
       if (!input.useSavedCard) {
@@ -769,11 +1556,9 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               ? 'AirtelTigo Money'
               : 'M-Pesa';
       paymentLast4 = momoCheck.last4;
-      paymentRef = `momo_${Math.random().toString(36).slice(2, 12)}`;
+      paymentRef = `momo_${randomHex(5)}`;
     }
 
-    const totals = calculateOrderTotals(cartLines, appliedPromoCode, input.deliverySpeed, currentUser.loyaltyPoints);
-    const nowTs = Date.now();
     const orderNum = `VRV-${Math.floor(10000 + Math.random() * 89999)}`;
     const tracking = `1Z999VRV${Math.floor(10000000 + Math.random() * 89999999)}`;
     const eta =
@@ -858,6 +1643,12 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const earnedPoints = Math.max(10, Math.round(totals.totalAmount * 10));
     const deductedPoints = totals.usedLoyaltyRedemption ? 500 : 0;
+    const orderEmail = buildOrderConfirmationEmail({
+      email: currentUser.email,
+      fullName: currentUser.fullName,
+      order: newOrder,
+      currency: state.settings.currency
+    });
 
     setState((prev) => {
       const qtyByProduct = new Map(cartLines.map((l) => [l.product.id, l.cartItem.quantity]));
@@ -873,11 +1664,13 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 ...u,
                 loyaltyPoints: Math.max(0, u.loyaltyPoints - deductedPoints + earnedPoints),
                 defaultCardBrand: input.paymentMethod === 'STRIPE_CARD' ? paymentBrand : u.defaultCardBrand,
-                defaultCardLast4: input.paymentMethod === 'STRIPE_CARD' ? paymentLast4 : u.defaultCardLast4
+                defaultCardLast4: input.paymentMethod === 'STRIPE_CARD' ? paymentLast4 : u.defaultCardLast4,
+                fraudRiskScore: checkoutFraud.riskScore
               }
             : u
         ),
         orders: [newOrder, ...prev.orders],
+        emails: [orderEmail, ...prev.emails],
         messages: [
           ...prev.messages,
           {
@@ -892,7 +1685,7 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     });
     setAppliedPromoCode('');
-    showToast(`Order ${orderNum} placed (+${earnedPoints} loyalty pts)`);
+    showToast(`Order ${orderNum} placed & confirmation email sent (+${earnedPoints} loyalty pts)`);
     return { ok: true, order: newOrder };
   };
 
@@ -911,20 +1704,32 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const nextStage = order.timeline.find((e) => !e.isCompleted);
     if (!nextStage) return 'Already delivered';
     const nowTs = Date.now();
+    const recipient = state.users.find((u) => u.id === order.userId);
+    const updatedOrder: Order = {
+      ...order,
+      status: nextStage.stage,
+      updatedAt: nowTs,
+      timeline: order.timeline.map((ev) =>
+        ev.id === nextStage.id ? { ...ev, isCompleted: true, timestamp: nowTs } : ev
+      )
+    };
+    const shouldSendArrival =
+      nextStage.stage === 'OUT_FOR_DELIVERY' || nextStage.stage === 'DELIVERED';
+    const arrivalMail =
+      shouldSendArrival && recipient
+        ? buildOrderArrivalEmail({
+            email: recipient.email,
+            fullName: recipient.fullName,
+            order: updatedOrder,
+            stageTitle: nextStage.title,
+            location: nextStage.location
+          })
+        : null;
+
     setState((prev) => ({
       ...prev,
-      orders: prev.orders.map((o) =>
-        o.orderNumber === orderNumber
-          ? {
-              ...o,
-              status: nextStage.stage,
-              updatedAt: nowTs,
-              timeline: o.timeline.map((ev) =>
-                ev.id === nextStage.id ? { ...ev, isCompleted: true, timestamp: nowTs } : ev
-              )
-            }
-          : o
-      ),
+      orders: prev.orders.map((o) => (o.orderNumber === orderNumber ? updatedOrder : o)),
+      emails: arrivalMail ? [arrivalMail, ...prev.emails] : prev.emails,
       messages: [
         ...prev.messages,
         {
@@ -936,7 +1741,11 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       ]
     }));
-    showToast(`${orderNumber}: ${nextStage.title}`);
+    showToast(
+      arrivalMail
+        ? `${orderNumber}: ${nextStage.title} (Arrival email sent)`
+        : `${orderNumber}: ${nextStage.title}`
+    );
     return nextStage.title;
   };
 
@@ -1282,6 +2091,11 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     recommendations,
     recentlyViewedProducts,
     auditLogs: state.auditLogs,
+    emails: state.emails,
+    unreadEmailCount,
+    securityEvents: state.securityEvents,
+    pendingOtpChallenge,
+    deviceFingerprint,
     searchQuery,
     setSearchQuery,
     selectedCategory,
@@ -1305,11 +2119,18 @@ export const VerveProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     login,
     demoLogin,
     signUp,
+    authenticateWithGoogle,
+    requestOwnershipOtp,
+    verifyOwnershipOtp,
     signOut,
     requestPasswordReset,
     resetPassword,
     acceptLegalConsent,
     updateAddress,
+    markEmailRead,
+    resolveSecurityEvent,
+    lockAccountEmergency,
+    adminUnlockAccount,
     openProduct,
     toggleWishlist,
     addToCart,

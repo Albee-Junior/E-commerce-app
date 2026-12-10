@@ -10,11 +10,13 @@ import {
   ForgotPasswordPage,
   LegalPolicyPage,
   LoginPage,
+  OtpVerifyPage,
   ResetPasswordPage,
   SignUpPage
 } from './pages/AuthAndLegalPages';
 import { ProfilePage, SettingsPage, WishlistPage } from './pages/ProfileAndSettingsPages';
 import { AdminDashboardPage, MerchantDashboardPage } from './pages/MerchantAndAdminPages';
+import { SecurityInboxPage } from './pages/SecurityInboxPage';
 
 const RouteView: React.FC = () => {
   const { route } = useVerve();
@@ -43,6 +45,10 @@ const RouteView: React.FC = () => {
       return <MerchantDashboardPage />;
     case 'admin':
       return <AdminDashboardPage />;
+    case 'security-inbox':
+      return <SecurityInboxPage />;
+    case 'otp-verify':
+      return <OtpVerifyPage />;
     case 'login':
       return <LoginPage />;
     case 'signup':

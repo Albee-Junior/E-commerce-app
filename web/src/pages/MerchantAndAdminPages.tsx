@@ -369,15 +369,20 @@ export const MerchantDashboardPage: React.FC = () => {
 export const AdminDashboardPage: React.FC = () => {
   const {
     currentUser,
+    users,
     orders,
     tenants,
     auditLogs,
+    securityEvents,
     approveTransaction,
     refundTransaction,
     setTenantStatus,
+    adminUnlockAccount,
     goBack,
     settings
   } = useVerve();
+
+  const lockedUsers = users.filter((u) => u.accountLocked || (u.lockedUntil && u.lockedUntil > Date.now()));
 
   const [refundTarget, setRefundTarget] = useState<string | null>(null);
   const [refundReason, setRefundReason] = useState('Customer requested cancellation');
@@ -505,6 +510,41 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           ))}
         </div>
+      </section>
+
+      {/* Fraud Shield Account Locks */}
+      <section className="space-y-3">
+        <h2 className="text-lg font-bold">
+          Fraud Shield Locked Accounts ({lockedUsers.length}) • Recent Alerts ({securityEvents.length})
+        </h2>
+        {lockedUsers.length === 0 ? (
+          <p className="text-xs text-alabaster-muted dark:text-obsidian-muted rounded-2xl border border-alabaster-outline dark:border-obsidian-outline p-4">
+            No accounts are currently frozen by Fraud Shield.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {lockedUsers.map((usr) => (
+              <div
+                key={usr.id}
+                className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-4 flex items-center justify-between gap-3"
+              >
+                <div>
+                  <p className="font-bold text-sm">{usr.fullName}</p>
+                  <p className="text-xs font-mono text-alabaster-muted dark:text-obsidian-muted">
+                    {usr.email} • Risk Score: {usr.fraudRiskScore}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => adminUnlockAccount(usr.id)}
+                  className="min-h-[38px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                >
+                  Unlock
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Audit Log Trail */}

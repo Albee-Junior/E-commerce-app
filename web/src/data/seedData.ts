@@ -1,15 +1,18 @@
 import {
   AuditLog,
   CurrencyCode,
+  EmailDispatchRecord,
   MobileMoneyProvider,
   Order,
   Product,
   ProductReview,
+  SecurityEvent,
   StoragePlanSpec,
   SupportMessage,
   Tenant,
   User
 } from '../types';
+import { hashPasswordWithSalt } from '../lib/securityEngine';
 
 export const LEGAL_POLICIES = {
   termsVersion: '2026.1',
@@ -136,7 +139,7 @@ export const INITIAL_USERS: User[] = [
     id: 'user_demo_01',
     fullName: 'Alex Morgan',
     email: 'alex.morgan@verve.shop',
-    password: 'Verve2026!',
+    passwordHash: hashPasswordWithSalt('Verve2026!', 'seed_alex_v2'),
     role: 'CUSTOMER',
     tenantId: null,
     tier: 'VERVE BLACK',
@@ -149,13 +152,22 @@ export const INITIAL_USERS: User[] = [
     savedCityZip: 'New York, NY 10013',
     phone: '+1 (212) 555-0194',
     defaultCardLast4: '4242',
-    defaultCardBrand: 'Visa'
+    defaultCardBrand: 'Visa',
+    authProvider: 'PASSWORD',
+    googleSubjectId: null,
+    emailVerified: true,
+    ownershipVerified: true,
+    trustedDeviceFingerprint: '',
+    failedLoginAttempts: 0,
+    lockedUntil: null,
+    fraudRiskScore: 4,
+    accountLocked: false
   },
   {
     id: 'user_merchant_01',
     fullName: 'Kenji Sato',
     email: 'merchant@verve.shop',
-    password: 'Merchant2026!',
+    passwordHash: hashPasswordWithSalt('Merchant2026!', 'seed_merch_v2'),
     role: 'MERCHANT',
     tenantId: 'tenant_studio_kuro',
     tier: 'STARTER STORE',
@@ -168,13 +180,22 @@ export const INITIAL_USERS: User[] = [
     savedCityZip: 'New York, NY 10012',
     phone: '+1 (212) 555-0142',
     defaultCardLast4: '4242',
-    defaultCardBrand: 'Visa'
+    defaultCardBrand: 'Visa',
+    authProvider: 'PASSWORD',
+    googleSubjectId: null,
+    emailVerified: true,
+    ownershipVerified: true,
+    trustedDeviceFingerprint: '',
+    failedLoginAttempts: 0,
+    lockedUntil: null,
+    fraudRiskScore: 5,
+    accountLocked: false
   },
   {
     id: 'user_admin_01',
     fullName: 'Platform Admin',
     email: 'admin@verve.shop',
-    password: 'VerveAdmin2026!',
+    passwordHash: hashPasswordWithSalt('VerveAdmin2026!', 'seed_admin_v2'),
     role: 'ADMIN',
     tenantId: 'tenant_verve_flagship',
     tier: 'PLATFORM ADMIN',
@@ -187,7 +208,16 @@ export const INITIAL_USERS: User[] = [
     savedCityZip: 'New York, NY 10012',
     phone: '+1 (212) 555-0100',
     defaultCardLast4: '4242',
-    defaultCardBrand: 'Visa'
+    defaultCardBrand: 'Visa',
+    authProvider: 'PASSWORD',
+    googleSubjectId: null,
+    emailVerified: true,
+    ownershipVerified: true,
+    trustedDeviceFingerprint: '',
+    failedLoginAttempts: 0,
+    lockedUntil: null,
+    fraudRiskScore: 0,
+    accountLocked: false
   }
 ];
 
@@ -687,5 +717,46 @@ export const INITIAL_AUDIT_LOGS: AuditLog[] = [
     targetId: 'merchant@verve.shop',
     details: 'Accepted Privacy v2026.1 & Terms v2026.1',
     createdAt: now - 86_400_000 * 14
+  }
+];
+
+export const INITIAL_EMAILS: EmailDispatchRecord[] = [
+  {
+    id: 'eml_seed_order_1',
+    recipientEmail: 'alex.morgan@verve.shop',
+    eventType: 'ORDER_CONFIRMATION',
+    subject: 'Order Confirmed: VRV-88412',
+    previewText: 'Your payment has been authorized via Visa •••• 4242 and dispatched to Verve Priority Air.',
+    headline: 'Order VRV-88412 Confirmed',
+    greeting: 'Thank you, Alex Morgan!',
+    summary: 'Your payment was authorized via Visa •••• 4242 and your shipment is currently in transit to Manhattan.',
+    highlightLabel: 'TRACKING REFERENCE',
+    highlightValue: '1Z999AA1019482716',
+    metaRows: [
+      { label: 'Order Number', value: 'VRV-88412' },
+      { label: 'Items', value: 'Aura Studio ANC (Obsidian) • Aero Knit Runner (US 10)' },
+      { label: 'Total Charged', value: '$564.00' }
+    ],
+    bodyPlain: '[VERVE] Order Confirmed: VRV-88412\nTracking: 1Z999AA1019482716',
+    bodyHtml: '<p>Order VRV-88412 Confirmed</p>',
+    orderNumber: 'VRV-88412',
+    deliveryStatus: 'SENT',
+    isRead: true,
+    createdAt: now - 86_400_000
+  }
+];
+
+export const INITIAL_SECURITY_EVENTS: SecurityEvent[] = [
+  {
+    id: 'sec_seed_1',
+    userId: 'user_demo_01',
+    email: 'alex.morgan@verve.shop',
+    eventType: 'OWNERSHIP_VERIFIED',
+    severity: 'LOW',
+    riskScore: 4,
+    description: 'Primary account ownership verified with 2FA challenge.',
+    deviceFingerprint: 'trusted-initial-session',
+    resolved: true,
+    createdAt: now - 86_400_000 * 7
   }
 ];

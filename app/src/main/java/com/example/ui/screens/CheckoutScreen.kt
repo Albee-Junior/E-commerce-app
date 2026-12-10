@@ -89,6 +89,7 @@ fun CheckoutScreen(
         onError: (String) -> Unit
     ) -> Unit
 ) {
+    com.example.ui.components.SecureScreenEffect()
     var address by remember(user?.id) {
         mutableStateOf(
             if (user != null) "${user.savedAddress}, ${user.savedCityZip}" else "418 Mercer St, Apt 6B, New York, NY 10013"

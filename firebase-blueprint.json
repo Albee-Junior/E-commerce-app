@@ -1,0 +1,153 @@
+{
+  "entities": {
+    "UserSecurityProfile": {
+      "title": "UserSecurityProfile",
+      "description": "Verified Google account ownership profile, consent metadata, device binding, and fraud lock status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching owner." },
+        "email": { "type": "string", "description": "Verified Google email address." },
+        "googleSubjectId": { "type": "string", "description": "Bound Google subject/provider UID to prevent spoofing." },
+        "emailVerified": { "type": "boolean", "description": "Google/Firebase verified email state." },
+        "ownershipVerified": { "type": "boolean", "description": "2-step OTP ownership verification state." },
+        "deviceFingerprint": { "type": "string", "description": "Hashed device binding identifier." },
+        "acceptedTermsVersion": { "type": "string", "description": "Accepted Terms version." },
+        "acceptedPrivacyVersion": { "type": "string", "description": "Accepted Privacy Policy version." },
+        "fraudRiskScore": { "type": "integer", "description": "Computed fraud score 0..100." },
+        "accountLocked": { "type": "boolean", "description": "True when fraud protection locks the account." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId",
+        "email",
+        "googleSubjectId",
+        "emailVerified",
+        "ownershipVerified",
+        "deviceFingerprint",
+        "acceptedTermsVersion",
+        "acceptedPrivacyVersion",
+        "fraudRiskScore",
+        "accountLocked",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmailDispatchRecord": {
+      "title": "EmailDispatchRecord",
+      "description": "Custom transactional and security email record dispatched for signup, signin, otp, orders, arrival, or fraud alerts.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "recipientEmail": { "type": "string" },
+        "category": {
+          "type": "string",
+          "enum": ["SIGNUP", "SIGNIN", "OTP", "ORDER_CONFIRMATION", "ORDER_ARRIVAL", "FRAUD_ALERT"]
+        },
+        "subject": { "type": "string" },
+        "previewText": { "type": "string" },
+        "bodyHtml": { "type": "string" },
+        "status": { "type": "string", "enum": ["QUEUED", "SENT"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "recipientEmail",
+        "category",
+        "subject",
+        "previewText",
+        "bodyHtml",
+        "status",
+        "read",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SecurityFraudEvent": {
+      "title": "SecurityFraudEvent",
+      "description": "Immutable security telemetry and fraud detection event.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "SIGNUP_VERIFIED",
+            "SIGNIN_VERIFIED",
+            "OTP_CHALLENGE",
+            "UNRECOGNIZED_DEVICE",
+            "BRUTE_FORCE_LOGIN",
+            "OTP_BRUTE_FORCE",
+            "GOOGLE_SUB_MISMATCH",
+            "HIGH_VALUE_ANOMALY",
+            "VELOCITY_ANOMALY",
+            "ACCOUNT_LOCKED"
+          ]
+        },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "riskScore": { "type": "integer" },
+        "deviceFingerprint": { "type": "string" },
+        "summary": { "type": "string" },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "eventType",
+        "severity",
+        "riskScore",
+        "deviceFingerprint",
+        "summary",
+        "resolved",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderReceiptSnapshot": {
+      "title": "OrderReceiptSnapshot",
+      "description": "Per-user order receipt snapshot synchronized after checkout.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "orderNumber": { "type": "string" },
+        "totalAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "GHS", "EUR", "GBP"] },
+        "status": { "type": "string", "enum": ["PLACED", "PACKED", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED", "REFUNDED"] },
+        "approvalStatus": { "type": "string", "enum": ["PENDING_APPROVAL", "APPROVED", "REFUNDED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "orderNumber",
+        "totalAmount",
+        "currency",
+        "status",
+        "approvalStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/profile": {
+      "schema": { "$ref": "#/entities/UserSecurityProfile" },
+      "description": "Isolated PII and Google ownership binding for the authenticated user."
+    },
+    "/users/{userId}/email_outbox/{emailId}": {
+      "schema": { "$ref": "#/entities/EmailDispatchRecord" },
+      "description": "Custom transactional and security email records scoped to userId."
+    },
+    "/users/{userId}/security_events/{eventId}": {
+      "schema": { "$ref": "#/entities/SecurityFraudEvent" },
+      "description": "Fraud detection and ownership verification logs scoped to userId."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderReceiptSnapshot" },
+      "description": "Order settlement snapshots scoped to userId."
+    }
+  }
+}

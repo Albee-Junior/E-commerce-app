@@ -11,6 +11,22 @@ export type MobileMoneyProvider = 'MTN_MOMO' | 'TELECEL_CASH' | 'AIRTELTIGO' | '
 export type CatalogSort = 'RECOMMENDED' | 'PRICE_ASC' | 'PRICE_DESC' | 'TOP_RATED';
 export type PriceRangeFilter = 'ALL' | 'UNDER_150' | 'MID_150_350' | 'LUXURY_350_PLUS';
 
+export type EmailEventType =
+  | 'SIGNUP'
+  | 'SIGNIN'
+  | 'OTP'
+  | 'ORDER_CONFIRMATION'
+  | 'ORDER_ARRIVAL'
+  | 'FRAUD_ALERT';
+
+export type SecuritySeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+export type OtpPurpose =
+  | 'ACCOUNT_OWNERSHIP'
+  | 'GOOGLE_OWNERSHIP'
+  | 'PASSWORD_RESET'
+  | 'SUSPICIOUS_LOGIN';
+
 export type RouteId =
   | 'home'
   | 'explore'
@@ -24,6 +40,8 @@ export type RouteId =
   | 'legal'
   | 'merchant'
   | 'admin'
+  | 'security-inbox'
+  | 'otp-verify'
   | 'login'
   | 'signup'
   | 'forgot-password'
@@ -33,7 +51,7 @@ export interface User {
   id: string;
   fullName: string;
   email: string;
-  password: string;
+  passwordHash: string;
   role: UserRole;
   tenantId: string | null;
   tier: string;
@@ -47,6 +65,60 @@ export interface User {
   phone: string;
   defaultCardLast4: string;
   defaultCardBrand: string;
+  authProvider: 'PASSWORD' | 'GOOGLE';
+  googleSubjectId: string | null;
+  emailVerified: boolean;
+  ownershipVerified: boolean;
+  trustedDeviceFingerprint: string;
+  failedLoginAttempts: number;
+  lockedUntil: number | null;
+  fraudRiskScore: number;
+  accountLocked: boolean;
+}
+
+export interface EmailDispatchRecord {
+  id: string;
+  recipientEmail: string;
+  eventType: EmailEventType;
+  subject: string;
+  previewText: string;
+  headline: string;
+  greeting: string;
+  summary: string;
+  highlightLabel?: string;
+  highlightValue?: string;
+  metaRows: { label: string; value: string }[];
+  bodyPlain: string;
+  bodyHtml: string;
+  orderNumber?: string;
+  deliveryStatus: 'SENT' | 'BLOCKED' | 'QUEUED';
+  isRead: boolean;
+  createdAt: number;
+}
+
+export interface SecurityEvent {
+  id: string;
+  userId: string | null;
+  email: string;
+  eventType: string;
+  severity: SecuritySeverity;
+  riskScore: number;
+  description: string;
+  deviceFingerprint: string;
+  resolved: boolean;
+  createdAt: number;
+}
+
+export interface OtpChallenge {
+  id: string;
+  email: string;
+  purpose: OtpPurpose;
+  salt: string;
+  codeHash: string;
+  expiresAt: number;
+  attempts: number;
+  verified: boolean;
+  createdAt: number;
 }
 
 export interface Tenant {

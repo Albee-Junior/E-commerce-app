@@ -38,6 +38,24 @@ interface UserDao {
 
     @Query("UPDATE users SET loyaltyPoints = :points WHERE id = :userId")
     suspend fun updateLoyaltyPoints(userId: String, points: Int)
+
+    @Query("UPDATE users SET failedLoginAttempts = :attempts, lockedUntil = :lockedUntil, accountLocked = :accountLocked, fraudRiskScore = :riskScore WHERE id = :userId")
+    suspend fun updateSecurityState(
+        userId: String,
+        attempts: Int,
+        lockedUntil: Long,
+        accountLocked: Boolean,
+        riskScore: Int
+    )
+
+    @Query("UPDATE users SET ownershipVerified = :verified, emailVerified = :emailVerified, trustedDeviceFingerprint = :deviceFingerprint, googleSubjectId = :googleSubjectId, failedLoginAttempts = 0, lockedUntil = 0, accountLocked = 0 WHERE id = :userId")
+    suspend fun markOwnershipVerified(
+        userId: String,
+        verified: Boolean,
+        emailVerified: Boolean,
+        deviceFingerprint: String?,
+        googleSubjectId: String?
+    )
 }
 
 @Dao
@@ -209,4 +227,49 @@ interface AuditLogDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: AuditLogEntity)
+}
+
+@Dao
+interface EmailOutboxDao {
+    @Query("SELECT * FROM email_outbox WHERE userId = :userId ORDER BY createdAt DESC LIMIT 100")
+    fun observeEmailsForUser(userId: String): Flow<List<EmailOutboxEntity>>
+
+    @Query("SELECT * FROM email_outbox ORDER BY createdAt DESC LIMIT 100")
+    fun observeAllEmails(): Flow<List<EmailOutboxEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEmail(email: EmailOutboxEntity)
+
+    @Query("UPDATE email_outbox SET read = 1 WHERE id = :emailId")
+    suspend fun markAsRead(emailId: String)
+}
+
+@Dao
+interface SecurityEventDao {
+    @Query("SELECT * FROM security_events WHERE userId = :userId ORDER BY createdAt DESC LIMIT 100")
+    fun observeEventsForUser(userId: String): Flow<List<SecurityEventEntity>>
+
+    @Query("SELECT * FROM security_events ORDER BY createdAt DESC LIMIT 100")
+    fun observeAllEvents(): Flow<List<SecurityEventEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEvent(event: SecurityEventEntity)
+
+    @Query("UPDATE security_events SET resolved = 1 WHERE id = :eventId")
+    suspend fun markResolved(eventId: String)
+}
+
+@Dao
+interface OtpChallengeDao {
+    @Query("SELECT * FROM otp_challenges WHERE email = :email LIMIT 1")
+    suspend fun getChallenge(email: String): OtpChallengeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChallenge(challenge: OtpChallengeEntity)
+
+    @Query("UPDATE otp_challenges SET attempts = :attempts WHERE email = :email")
+    suspend fun updateAttempts(email: String, attempts: Int)
+
+    @Query("DELETE FROM otp_challenges WHERE email = :email")
+    suspend fun deleteChallenge(email: String)
 }

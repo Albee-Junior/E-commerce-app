@@ -22,6 +22,14 @@ data class UserEntity(
     val phone: String = "+1 (212) 555-0194",
     val defaultCardLast4: String = "4242",
     val defaultCardBrand: String = "Visa",
+    val googleSubjectId: String? = null,
+    val emailVerified: Boolean = false,
+    val ownershipVerified: Boolean = false,
+    val trustedDeviceFingerprint: String? = null,
+    val fraudRiskScore: Int = 0,
+    val accountLocked: Boolean = false,
+    val failedLoginAttempts: Int = 0,
+    val lockedUntil: Long = 0L,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -154,4 +162,44 @@ data class AuditLogEntity(
     val targetId: String,
     val details: String,
     val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "email_outbox")
+data class EmailOutboxEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val recipientEmail: String,
+    val category: String, // SIGNUP, SIGNIN, OTP, ORDER_CONFIRMATION, ORDER_ARRIVAL, FRAUD_ALERT
+    val subject: String,
+    val previewText: String,
+    val bodyHtml: String,
+    val bodyText: String,
+    val status: String = "SENT",
+    val read: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "security_events")
+data class SecurityEventEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val eventType: String,
+    val severity: String, // LOW, MEDIUM, HIGH, CRITICAL
+    val riskScore: Int,
+    val deviceFingerprint: String,
+    val summary: String,
+    val resolved: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "otp_challenges")
+data class OtpChallengeEntity(
+    @PrimaryKey val email: String,
+    val purpose: String, // SIGNUP_OWNERSHIP, DEVICE_CHALLENGE, PASSWORD_RESET
+    val codeHash: String,
+    val salt: String,
+    val expiresAt: Long,
+    val attempts: Int = 0,
+    val maxAttempts: Int = 5,
+    val createdAt: Long = System.currentTimeMillis()
 )

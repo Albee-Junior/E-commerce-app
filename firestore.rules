@@ -1,0 +1,243 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedGoogleAccount() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedGoogleAccount() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'albertamedzi646@gmail.com'
+      );
+    }
+
+    function isValidUserSecurityProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.googleSubjectId is string && data.googleSubjectId.size() >= 1 && data.googleSubjectId.size() <= 128 &&
+             data.emailVerified is bool &&
+             data.ownershipVerified is bool &&
+             data.deviceFingerprint is string && data.deviceFingerprint.size() >= 4 && data.deviceFingerprint.size() <= 128 &&
+             data.acceptedTermsVersion is string && data.acceptedTermsVersion.size() >= 1 && data.acceptedTermsVersion.size() <= 24 &&
+             data.acceptedPrivacyVersion is string && data.acceptedPrivacyVersion.size() >= 1 && data.acceptedPrivacyVersion.size() <= 24 &&
+             data.fraudRiskScore is int && data.fraudRiskScore >= 0 && data.fraudRiskScore <= 100 &&
+             data.accountLocked is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEmailDispatch(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.recipientEmail is string && data.recipientEmail.size() >= 3 && data.recipientEmail.size() <= 120 &&
+             data.category in ['SIGNUP', 'SIGNIN', 'OTP', 'ORDER_CONFIRMATION', 'ORDER_ARRIVAL', 'FRAUD_ALERT'] &&
+             data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 160 &&
+             data.previewText is string && data.previewText.size() >= 1 && data.previewText.size() <= 280 &&
+             data.bodyHtml is string && data.bodyHtml.size() >= 10 && data.bodyHtml.size() <= 12000 &&
+             data.status in ['QUEUED', 'SENT'] &&
+             data.read is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSecurityEvent(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.eventType in [
+               'SIGNUP_VERIFIED',
+               'SIGNIN_VERIFIED',
+               'OTP_CHALLENGE',
+               'UNRECOGNIZED_DEVICE',
+               'BRUTE_FORCE_LOGIN',
+               'OTP_BRUTE_FORCE',
+               'GOOGLE_SUB_MISMATCH',
+               'HIGH_VALUE_ANOMALY',
+               'VELOCITY_ANOMALY',
+               'ACCOUNT_LOCKED'
+             ] &&
+             data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] &&
+             data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100 &&
+             data.deviceFingerprint is string && data.deviceFingerprint.size() >= 2 && data.deviceFingerprint.size() <= 128 &&
+             data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 300 &&
+             data.resolved is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOrderSnapshot(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32 &&
+             data.totalAmount is number && data.totalAmount > 0 && data.totalAmount <= 1000000 &&
+             data.currency in ['USD', 'GHS', 'EUR', 'GBP'] &&
+             data.status in ['PLACED', 'PACKED', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'DELIVERED', 'REFUNDED'] &&
+             data.approvalStatus in ['PENDING_APPROVAL', 'APPROVED', 'REFUNDED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /private/profile {
+        allow get: if isOwner(userId) || isAdmin();
+        allow list: if false;
+
+        allow create: if isVerifiedGoogleAccount() &&
+                         isOwner(userId) &&
+                         isValidId(userId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().accountLocked == false &&
+                         incoming().fraudRiskScore == 0 &&
+                         incoming().keys().hasAll([
+                           'userId', 'email', 'googleSubjectId', 'emailVerified', 'ownershipVerified',
+                           'deviceFingerprint', 'acceptedTermsVersion', 'acceptedPrivacyVersion',
+                           'fraudRiskScore', 'accountLocked', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'email', 'googleSubjectId', 'emailVerified', 'ownershipVerified',
+                           'deviceFingerprint', 'acceptedTermsVersion', 'acceptedPrivacyVersion',
+                           'fraudRiskScore', 'accountLocked', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidUserSecurityProfile(incoming());
+
+        allow update: if isVerifiedGoogleAccount() &&
+                         isValidId(userId) &&
+                         isValidUserSecurityProfile(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().googleSubjectId == existing().googleSubjectId &&
+                         incoming().createdAt == existing().createdAt && (
+                           (
+                             isAdmin() &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'accountLocked', 'fraudRiskScore', 'ownershipVerified', 'updatedAt'
+                             ])
+                           ) || (
+                             isOwner(userId) &&
+                             existing().accountLocked == false &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'deviceFingerprint', 'ownershipVerified', 'acceptedTermsVersion',
+                               'acceptedPrivacyVersion', 'fraudRiskScore', 'accountLocked', 'updatedAt'
+                             ])
+                           )
+                         );
+
+        allow delete: if false;
+      }
+
+      match /email_outbox/{emailId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(emailId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'recipientEmail', 'category', 'subject', 'previewText',
+                           'bodyHtml', 'status', 'read', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'recipientEmail', 'category', 'subject', 'previewText',
+                           'bodyHtml', 'status', 'read', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidEmailDispatch(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(emailId) &&
+                         isValidEmailDispatch(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /security_events/{eventId} {
+        allow get, list: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(eventId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'eventType', 'severity', 'riskScore', 'deviceFingerprint',
+                           'summary', 'resolved', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'eventType', 'severity', 'riskScore', 'deviceFingerprint',
+                           'summary', 'resolved', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSecurityEvent(incoming());
+
+        allow update: if (isOwner(userId) || isAdmin()) &&
+                         isValidId(userId) &&
+                         isValidId(eventId) &&
+                         isValidSecurityEvent(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['resolved', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /orders/{orderId} {
+        allow get, list: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(orderId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().approvalStatus == 'PENDING_APPROVAL' &&
+                         incoming().status == 'PLACED' &&
+                         incoming().keys().hasAll([
+                           'userId', 'orderNumber', 'totalAmount', 'currency',
+                           'status', 'approvalStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'orderNumber', 'totalAmount', 'currency',
+                           'status', 'approvalStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidOrderSnapshot(incoming());
+
+        allow update: if isAdmin() &&
+                         isValidId(userId) &&
+                         isValidId(orderId) &&
+                         isValidOrderSnapshot(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().orderNumber == existing().orderNumber &&
+                         incoming().totalAmount == existing().totalAmount &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().approvalStatus != 'REFUNDED' &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvalStatus', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+  }
+}

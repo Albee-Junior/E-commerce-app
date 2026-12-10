@@ -17,9 +17,12 @@ import androidx.room.RoomDatabase
         UserActivityEntity::class,
         WishlistEntity::class,
         ProductReviewEntity::class,
-        AuditLogEntity::class
+        AuditLogEntity::class,
+        EmailOutboxEntity::class,
+        SecurityEventEntity::class,
+        OtpChallengeEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class VerveDatabase : RoomDatabase() {
@@ -32,6 +35,9 @@ abstract class VerveDatabase : RoomDatabase() {
     abstract fun activityDao(): ActivityDao
     abstract fun reviewDao(): ReviewDao
     abstract fun auditLogDao(): AuditLogDao
+    abstract fun emailOutboxDao(): EmailOutboxDao
+    abstract fun securityEventDao(): SecurityEventDao
+    abstract fun otpChallengeDao(): OtpChallengeDao
 
     companion object {
         @Volatile

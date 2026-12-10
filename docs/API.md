@@ -114,6 +114,40 @@ Errors: `400` missing/invalid fields, `401` invalid credentials.
 
 ---
 
+### `POST /api/auth/google`
+Authenticates or registers a user via a verified Google ID token (`https://oauth2.googleapis.com/tokeninfo`). Validates `email_verified === true`, binds `googleSubjectId` (locking the account and emailing a `FRAUD_ALERT` if mismatched), requires `acceptedTerms` & `acceptedPrivacy` on first sign-up, and issues a 6-digit ownership OTP challenge (`GOOGLE_OWNERSHIP`) on new signups or unrecognized devices.
+
+**Request Body**
+```json
+{
+  "idToken": "<google_id_token>",
+  "registerAsMerchant": false,
+  "acceptedTerms": true,
+  "acceptedPrivacy": true,
+  "marketingOptIn": false
+}
+```
+Errors: `400` invalid input / missing consent, `401` invalid Google token, `403` unverified email or Google subject mismatch.
+
+---
+
+### `POST /api/auth/otp/request` & `POST /api/auth/otp/verify`
+**Auth:** Required (`Bearer <token>`).  
+Issues or verifies a 6-digit salted SHA-256 OTP (`5-minute` TTL, `5` attempts max before 15-minute lockout + `FRAUD_ALERT` email) using `crypto.timingSafeEqual`. Confirms `ownershipVerified = true` and binds `trustedDeviceFingerprint`.
+
+---
+
+### `GET /api/security/emails` & `GET /api/security/alerts` & `POST /api/auth/emergency-lock`
+**Auth:** Required (`Bearer <token>`).  
+Retrieves custom dispatched Verve HTML/plain-text notifications (`SIGNUP`, `SIGNIN`, `OTP`, `ORDER_CONFIRMATION`, `ORDER_ARRIVAL`, `FRAUD_ALERT`) and active `FraudAlert` records for the authenticated user (or platform-wide for `ADMIN`), or immediately freezes the caller's account and revokes Redis tokens.
+
+---
+
+### `POST /api/admin/users/:userId/unlock`
+**Auth:** Required (`ADMIN`). Cleared fraud lockouts, resets failed attempt counters, and records an `ADMIN_UNLOCKED_ACCOUNT` audit entry.
+
+---
+
 ### `POST /api/admin/claim`
 One-time atomic setup endpoint to create the first `ADMIN` user. Disabled unless `ADMIN_BOOTSTRAP_PASSCODE` is set in environment variables and returns `409` once any `ADMIN` row exists.
 

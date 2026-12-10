@@ -36,16 +36,20 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -54,18 +58,22 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.remote.FirestoreSecurityRepository
+import com.example.security.GoogleAuthManager
 import com.example.ui.VerveViewModel
 import com.example.ui.navigation.VerveRoutes
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.CartScreen
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.CheckoutScreen
+import com.example.ui.screens.EmailInboxScreen
 import com.example.ui.screens.ForgotPasswordScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LegalPolicyScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.MerchantDashboardScreen
 import com.example.ui.screens.OrderTrackingScreen
+import com.example.ui.screens.OtpVerificationScreen
 import com.example.ui.screens.PasswordResetScreen
 import com.example.ui.screens.ProductDetailScreen
 import com.example.ui.screens.ProfileScreen
@@ -74,6 +82,10 @@ import com.example.ui.screens.SignUpScreen
 import com.example.ui.screens.WishlistScreen
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.VerveTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,8 +116,43 @@ fun VerveAppShell(viewModel: VerveViewModel) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
+    val context = LocalContext.current
+    var firebaseUser by remember {
+        mutableStateOf<FirebaseUser?>(runCatching { Firebase.auth.currentUser }.getOrNull())
+    }
+    DisposableEffect(Unit) {
+        val firebaseAuth = runCatching { Firebase.auth }.getOrNull()
+        val listener = FirebaseAuth.AuthStateListener { auth -> firebaseUser = auth.currentUser }
+        firebaseAuth?.addAuthStateListener(listener)
+        onDispose { firebaseAuth?.removeAuthStateListener(listener) }
+    }
+    LaunchedEffect(Unit) {
+        val cm = runCatching { CredentialManager.create(context) }.getOrNull()
+        if (cm != null && runCatching { Firebase.auth.currentUser }.getOrNull() == null) {
+            GoogleAuthManager.attemptAutoSignIn(
+                context = context,
+                credentialManager = cm,
+                scope = this,
+                onAuthenticated = { /* Ready for Firebase-authenticated sync */ },
+                onUnauthenticated = { }
+            )
+        }
+    }
+    if (firebaseUser != null) {
+        val uid = firebaseUser!!.uid
+        key(uid) {
+            val fsRepo = remember(uid) { runCatching { FirestoreSecurityRepository(context) }.getOrNull() }
+            LaunchedEffect(uid) {
+                fsRepo?.observeEmailOutbox(uid)?.collect {}
+            }
+        }
+    }
+
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val user by viewModel.currentUser.collectAsStateWithLifecycle()
+    val userEmails by viewModel.userEmails.collectAsStateWithLifecycle()
+    val userSecurityEvents by viewModel.userSecurityEvents.collectAsStateWithLifecycle()
+    val allSecurityEvents by viewModel.allSecurityEvents.collectAsStateWithLifecycle()
     val currentTenant by viewModel.currentTenant.collectAsStateWithLifecycle()
     val tenantProducts by viewModel.tenantProducts.collectAsStateWithLifecycle()
     val tenantOrders by viewModel.tenantOrders.collectAsStateWithLifecycle()
@@ -131,6 +178,9 @@ fun VerveAppShell(viewModel: VerveViewModel) {
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val resetEmail by viewModel.resetEmail.collectAsStateWithLifecycle()
     val resetDemoOtp by viewModel.resetDemoOtp.collectAsStateWithLifecycle()
+    val pendingOtpEmail by viewModel.pendingOtpEmail.collectAsStateWithLifecycle()
+    val pendingOtpDemoCode by viewModel.pendingOtpDemoCode.collectAsStateWithLifecycle()
+    val pendingOtpReason by viewModel.pendingOtpReason.collectAsStateWithLifecycle()
 
     val isDarkTheme = when (settings.themeMode) {
         ThemeMode.DARK -> true
@@ -462,6 +512,7 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                             onOpenOrders = { navigateToTopTab("order_tracking") },
                             onOpenMerchantDashboard = { navController.navigate(VerveRoutes.MERCHANT_DASHBOARD) },
                             onOpenAdminDashboard = { navController.navigate(VerveRoutes.ADMIN_DASHBOARD) },
+                            onOpenSecurityInbox = { navController.navigate(VerveRoutes.EMAIL_INBOX) },
                             onOpenLegal = { navController.navigate(VerveRoutes.legal("privacy")) },
                             onOpenLogin = {
                                 viewModel.clearAuthError()
@@ -510,6 +561,7 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                             orders = orders,
                             tenants = allTenants,
                             auditLogs = auditLogs,
+                            securityEvents = allSecurityEvents,
                             currencyCode = settings.currencyCode,
                             onBack = { navController.popBackStack() },
                             onOpenLogin = {
@@ -518,7 +570,60 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                             },
                             onApproveTransaction = viewModel::approveTransaction,
                             onRefundTransaction = viewModel::refundTransaction,
-                            onSetTenantStatus = viewModel::setTenantStatus
+                            onSetTenantStatus = viewModel::setTenantStatus,
+                            onUnlockAccount = viewModel::adminUnlockUser
+                        )
+                    }
+
+                    composable(VerveRoutes.EMAIL_INBOX) {
+                        EmailInboxScreen(
+                            user = user,
+                            emails = userEmails,
+                            securityEvents = userSecurityEvents,
+                            onBack = { navController.popBackStack() },
+                            onMarkEmailRead = viewModel::markEmailRead,
+                            onRequestOwnershipOtp = { email ->
+                                viewModel.requestOwnershipOtp(email, "OWNERSHIP_VERIFY") {
+                                    navController.navigate(VerveRoutes.otpVerification(email, "OWNERSHIP_VERIFY"))
+                                }
+                            },
+                            onResolveSecurityEvent = viewModel::resolveSecurityEvent,
+                            onEmergencyLock = viewModel::lockAccountEmergency
+                        )
+                    }
+
+                    composable(
+                        route = VerveRoutes.OTP_VERIFICATION,
+                        arguments = listOf(
+                            navArgument("email") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            },
+                            navArgument("purpose") {
+                                type = NavType.StringType
+                                defaultValue = "SIGNUP_OWNERSHIP"
+                            }
+                        )
+                    ) { backStack ->
+                        val emailArg = backStack.arguments?.getString("email").orEmpty().ifBlank { pendingOtpEmail }
+                        val purposeArg = backStack.arguments?.getString("purpose").orEmpty().ifBlank { "SIGNUP_OWNERSHIP" }
+                        OtpVerificationScreen(
+                            email = emailArg,
+                            purpose = purposeArg,
+                            reason = pendingOtpReason,
+                            demoOtpHint = pendingOtpDemoCode,
+                            errorMessage = authError,
+                            onBack = { navController.popBackStack() },
+                            onVerifyOtp = { em, code ->
+                                viewModel.verifyOwnershipOtp(em, code) {
+                                    navController.navigate(VerveRoutes.HOME) {
+                                        popUpTo(VerveRoutes.HOME) { inclusive = true }
+                                    }
+                                }
+                            },
+                            onResendOtp = { em, purp ->
+                                viewModel.requestOwnershipOtp(em, purp)
+                            }
                         )
                     }
 
@@ -527,12 +632,34 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                             errorMessage = authError,
                             onBack = { navController.popBackStack() },
                             onLogin = { email, pwd ->
-                                viewModel.login(email, pwd) {
-                                    navController.navigate(VerveRoutes.HOME) {
-                                        popUpTo(VerveRoutes.HOME) { inclusive = true }
+                                viewModel.login(
+                                    email = email,
+                                    password = pwd,
+                                    onOtpRequired = { em, purpose ->
+                                        navController.navigate(VerveRoutes.otpVerification(em, purpose))
+                                    },
+                                    onSuccess = {
+                                        navController.navigate(VerveRoutes.HOME) {
+                                            popUpTo(VerveRoutes.HOME) { inclusive = true }
+                                        }
                                     }
-                                }
+                                )
                             },
+                            onGoogleAuthSuccess = { identity ->
+                                viewModel.completeGoogleAuth(
+                                    identity = identity,
+                                    isSignUpMode = false,
+                                    onOtpRequired = { em, purpose ->
+                                        navController.navigate(VerveRoutes.otpVerification(em, purpose))
+                                    },
+                                    onSuccess = {
+                                        navController.navigate(VerveRoutes.HOME) {
+                                            popUpTo(VerveRoutes.HOME) { inclusive = true }
+                                        }
+                                    }
+                                )
+                            },
+                            onGoogleAuthError = viewModel::setAuthError,
                             onForgotPassword = {
                                 viewModel.clearAuthError()
                                 navController.navigate(VerveRoutes.FORGOT_PASSWORD)
@@ -558,14 +685,38 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                                     registerAsMerchant = asMerchant,
                                     storeName = storeName,
                                     acceptedLegal = acceptedLegal,
-                                    marketingOptIn = marketingOptIn
-                                ) {
-                                    val dest = if (asMerchant) VerveRoutes.MERCHANT_DASHBOARD else VerveRoutes.HOME
-                                    navController.navigate(dest) {
-                                        popUpTo(VerveRoutes.HOME) { inclusive = false }
+                                    marketingOptIn = marketingOptIn,
+                                    onOtpRequired = { em, purpose ->
+                                        navController.navigate(VerveRoutes.otpVerification(em, purpose))
+                                    },
+                                    onSuccess = {
+                                        val dest = if (asMerchant) VerveRoutes.MERCHANT_DASHBOARD else VerveRoutes.HOME
+                                        navController.navigate(dest) {
+                                            popUpTo(VerveRoutes.HOME) { inclusive = false }
+                                        }
                                     }
-                                }
+                                )
                             },
+                            onGoogleSignUp = { identity, asMerchant, storeName, acceptedLegal, marketingOptIn ->
+                                viewModel.completeGoogleAuth(
+                                    identity = identity,
+                                    isSignUpMode = true,
+                                    acceptedLegal = acceptedLegal,
+                                    registerAsMerchant = asMerchant,
+                                    storeName = storeName,
+                                    marketingOptIn = marketingOptIn,
+                                    onOtpRequired = { em, purpose ->
+                                        navController.navigate(VerveRoutes.otpVerification(em, purpose))
+                                    },
+                                    onSuccess = {
+                                        val dest = if (asMerchant) VerveRoutes.MERCHANT_DASHBOARD else VerveRoutes.HOME
+                                        navController.navigate(dest) {
+                                            popUpTo(VerveRoutes.HOME) { inclusive = false }
+                                        }
+                                    }
+                                )
+                            },
+                            onGoogleAuthError = viewModel::setAuthError,
                             onNavigateLogin = {
                                 viewModel.clearAuthError()
                                 navController.navigate(VerveRoutes.LOGIN)

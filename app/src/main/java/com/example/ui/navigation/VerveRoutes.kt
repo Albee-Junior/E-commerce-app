@@ -17,9 +17,13 @@ object VerveRoutes {
     const val FORGOT_PASSWORD = "forgot_password"
     const val PASSWORD_RESET = "password_reset"
     const val LEGAL = "legal?tab={tab}"
+    const val EMAIL_INBOX = "email_inbox"
+    const val OTP_VERIFICATION = "otp_verification?email={email}&purpose={purpose}"
 
     fun productDetail(productId: String) = "product_detail/$productId"
     fun orderTracking(orderNumber: String? = null): String =
         if (orderNumber.isNullOrBlank()) "order_tracking" else "order_tracking?orderNumber=$orderNumber"
     fun legal(tab: String = "privacy"): String = "legal?tab=$tab"
+    fun otpVerification(email: String, purpose: String = "SIGNUP_OWNERSHIP"): String =
+        "otp_verification?email=${android.net.Uri.encode(email)}&purpose=${android.net.Uri.encode(purpose)}"
 }

@@ -5,15 +5,21 @@ import com.example.data.local.AuditLogDao
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.CartDao
 import com.example.data.local.CartItemEntity
+import com.example.data.local.EmailOutboxDao
+import com.example.data.local.EmailOutboxEntity
 import com.example.data.local.LegalPolicies
 import com.example.data.local.OrderDao
 import com.example.data.local.OrderEntity
 import com.example.data.local.OrderTimelineEntity
+import com.example.data.local.OtpChallengeDao
+import com.example.data.local.OtpChallengeEntity
 import com.example.data.local.PreferencesManager
 import com.example.data.local.ProductDao
 import com.example.data.local.ProductEntity
 import com.example.data.local.ProductReviewEntity
 import com.example.data.local.ReviewDao
+import com.example.data.local.SecurityEventDao
+import com.example.data.local.SecurityEventEntity
 import com.example.data.local.SeedCatalog
 import com.example.data.local.SupportChatDao
 import com.example.data.local.SupportMessageEntity
@@ -25,6 +31,7 @@ import com.example.data.local.UserEntity
 import com.example.data.local.UserSettings
 import com.example.data.local.VerveDatabase
 import com.example.data.local.WishlistEntity
+import com.example.data.remote.FirestoreSecurityRepository
 import com.example.data.remote.MobileMoneyInput
 import com.example.data.remote.SocketConnectionState
 import com.example.data.remote.StripeCardInput
@@ -33,6 +40,11 @@ import com.example.data.remote.TrackingSocketClient
 import com.example.domain.NotificationHelper
 import com.example.domain.RecommendationEngine
 import com.example.domain.RecommendedProduct
+import com.example.security.EmailTemplateEngine
+import com.example.security.FraudDetectionEngine
+import com.example.security.GeneratedEmail
+import com.example.security.VerifiedGoogleIdentity
+import com.example.ui.components.formatCurrency
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,7 +56,6 @@ import java.security.SecureRandom
 import java.util.UUID
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
-import kotlin.random.Random
 
 data class CartLineItem(
     val cartItem: CartItemEntity,
@@ -71,7 +82,12 @@ enum class StoragePlan(
 }
 
 sealed class AuthResult {
-    data class Success(val user: UserEntity) : AuthResult()
+    data class Success(
+        val user: UserEntity,
+        val requiresOwnershipOtp: Boolean = false,
+        val demoOtpCode: String? = null,
+        val challengeReason: String? = null
+    ) : AuthResult()
     data class Error(val message: String) : AuthResult()
 }
 
@@ -86,7 +102,9 @@ class VerveRepository(
     val prefs: PreferencesManager,
     val stripeClient: StripePaymentClient,
     val socketClient: TrackingSocketClient,
-    val notifications: NotificationHelper
+    val notifications: NotificationHelper,
+    private val firestoreSecurity: FirestoreSecurityRepository? = null,
+    private val deviceFingerprint: String = "fp_verve_default"
 ) {
     private val userDao: UserDao = db.userDao()
     private val tenantDao: TenantDao = db.tenantDao()
@@ -97,8 +115,9 @@ class VerveRepository(
     private val activityDao: ActivityDao = db.activityDao()
     private val reviewDao: ReviewDao = db.reviewDao()
     private val auditLogDao: AuditLogDao = db.auditLogDao()
-
-    private val pendingOtpCodes = mutableMapOf<String, String>()
+    private val emailOutboxDao: EmailOutboxDao = db.emailOutboxDao()
+    private val securityEventDao: SecurityEventDao = db.securityEventDao()
+    private val otpChallengeDao: OtpChallengeDao = db.otpChallengeDao()
 
     val settingsFlow: Flow<UserSettings> = prefs.settingsFlow
     val socketState: StateFlow<SocketConnectionState> = socketClient.connectionState
@@ -106,6 +125,8 @@ class VerveRepository(
     val allOrdersFlow: Flow<List<OrderEntity>> = orderDao.observeAllOrders()
     val allTenantsFlow: Flow<List<TenantEntity>> = tenantDao.observeAllTenants()
     val auditLogsFlow: Flow<List<AuditLogEntity>> = auditLogDao.observeAuditLogs()
+    val allEmailsFlow: Flow<List<EmailOutboxEntity>> = emailOutboxDao.observeAllEmails()
+    val allSecurityEventsFlow: Flow<List<SecurityEventEntity>> = securityEventDao.observeAllEvents()
     val wishlistIdsFlow: Flow<Set<String>> = activityDao.observeWishlist().map { list ->
         list.map { it.productId }.toSet()
     }
@@ -182,6 +203,71 @@ class VerveRepository(
     fun observeReviews(productId: String): Flow<List<ProductReviewEntity>> =
         reviewDao.observeReviewsForProduct(productId)
 
+    fun observeEmailsForUser(userId: String?): Flow<List<EmailOutboxEntity>> =
+        if (userId == null) kotlinx.coroutines.flow.flowOf(emptyList()) else emailOutboxDao.observeEmailsForUser(userId)
+
+    fun observeSecurityEventsForUser(userId: String?): Flow<List<SecurityEventEntity>> =
+        if (userId == null) kotlinx.coroutines.flow.flowOf(emptyList()) else securityEventDao.observeEventsForUser(userId)
+
+    private suspend fun dispatchEmail(userId: String, generated: GeneratedEmail) {
+        val emailId = "eml_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val entity = EmailOutboxEntity(
+            id = emailId,
+            userId = userId,
+            recipientEmail = generated.recipientEmail,
+            category = generated.category.name,
+            subject = generated.subject,
+            previewText = generated.previewText,
+            bodyHtml = generated.bodyHtml,
+            bodyText = generated.bodyText,
+            status = "SENT",
+            read = false,
+            createdAt = System.currentTimeMillis()
+        )
+        emailOutboxDao.insertEmail(entity)
+        firestoreSecurity?.dispatchEmailRecord(
+            emailId = emailId,
+            recipientEmail = generated.recipientEmail,
+            category = generated.category.name,
+            subject = generated.subject,
+            previewText = generated.previewText,
+            bodyHtml = generated.bodyHtml
+        )
+    }
+
+    private suspend fun recordSecurityEvent(
+        userId: String,
+        eventType: String,
+        severity: String,
+        riskScore: Int,
+        summary: String,
+        resolved: Boolean = false
+    ) {
+        val eventId = "sec_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        securityEventDao.insertEvent(
+            SecurityEventEntity(
+                id = eventId,
+                userId = userId,
+                eventType = eventType,
+                severity = severity,
+                riskScore = riskScore,
+                deviceFingerprint = deviceFingerprint,
+                summary = summary,
+                resolved = resolved,
+                createdAt = System.currentTimeMillis()
+            )
+        )
+        firestoreSecurity?.logSecurityEvent(
+            eventId = eventId,
+            eventType = eventType,
+            severity = severity,
+            riskScore = riskScore,
+            deviceFingerprint = deviceFingerprint,
+            summary = summary,
+            resolved = resolved
+        )
+    }
+
     suspend fun ensureSeeded() {
         val flagshipTenantId = "tenant_verve_flagship"
         if (tenantDao.getTenant(flagshipTenantId) == null) {
@@ -254,7 +340,10 @@ class VerveRepository(
                     savedCityZip = "New York, NY 10013",
                     phone = "+1 (212) 555-0194",
                     defaultCardLast4 = "4242",
-                    defaultCardBrand = "Visa"
+                    defaultCardBrand = "Visa",
+                    emailVerified = true,
+                    ownershipVerified = true,
+                    trustedDeviceFingerprint = deviceFingerprint
                 )
             )
         }
@@ -615,6 +704,9 @@ class VerveRepository(
         val settings = settingsFlow.first()
         val userId = settings.loggedInUserId ?: return Result.failure(SecurityException("Sign in required to place an order"))
         val user = userDao.getUserById(userId) ?: return Result.failure(SecurityException("Account not found"))
+        if (user.accountLocked || (user.lockedUntil > System.currentTimeMillis())) {
+            return Result.failure(SecurityException("Account is locked by Fraud Shield. Verify account ownership to continue."))
+        }
         val cartLines = cartItemsFlow.first()
         if (cartLines.isEmpty()) {
             return Result.failure(IllegalStateException("Your bag is empty"))
@@ -690,8 +782,48 @@ class VerveRepository(
         }
 
         val now = System.currentTimeMillis()
-        val orderNum = "VRV-${Random.nextInt(10000, 99999)}"
-        val tracking = "1Z999VRV${Random.nextInt(10000000, 99999999)}"
+        val recentOrders = allOrdersFlow.first().count {
+            it.userId == userId && (now - it.createdAt) <= 10 * 60 * 1000L
+        }
+        val checkoutFraud = FraudDetectionEngine.evaluateCheckoutOrder(
+            orderAmountUsd = total,
+            recentOrdersLast10Min = recentOrders,
+            ownershipVerified = user.ownershipVerified
+        )
+        if (checkoutFraud != null) {
+            userDao.updateSecurityState(
+                userId = user.id,
+                attempts = user.failedLoginAttempts,
+                lockedUntil = user.lockedUntil,
+                accountLocked = user.accountLocked,
+                riskScore = checkoutFraud.riskScore
+            )
+            recordSecurityEvent(
+                userId = user.id,
+                eventType = checkoutFraud.eventType,
+                severity = checkoutFraud.severity,
+                riskScore = checkoutFraud.riskScore,
+                summary = checkoutFraud.summary,
+                resolved = false
+            )
+            dispatchEmail(
+                user.id,
+                EmailTemplateEngine.buildFraudAlertEmail(
+                    fullName = user.fullName,
+                    recipientEmail = user.email,
+                    reason = checkoutFraud.summary,
+                    riskScore = checkoutFraud.riskScore,
+                    deviceFingerprint = deviceFingerprint,
+                    accountLocked = false
+                )
+            )
+            if (checkoutFraud.eventType == "VELOCITY_ANOMALY") {
+                return Result.failure(SecurityException("High checkout velocity flagged by Fraud Shield. Please wait a few minutes."))
+            }
+        }
+
+        val orderNum = "VRV-${10000 + secureRandom.nextInt(90000)}"
+        val tracking = "1Z999VRV${10000000 + secureRandom.nextInt(90000000)}"
         val eta = when (deliverySpeed) {
             "Same-Day Courier" -> "Today by 8:30 PM"
             "Express Air" -> "Tomorrow by 2:00 PM"
@@ -801,10 +933,33 @@ class VerveRepository(
         val updatedPoints = (user.loyaltyPoints - deductedPoints + earnedPoints).coerceAtLeast(0)
         userDao.updateLoyaltyPoints(user.id, updatedPoints)
 
+        // Dispatch custom Verve Order Confirmation email & sync order snapshot
+        val totalFormatted = formatCurrency(total, settings.currencyCode)
+        dispatchEmail(
+            user.id,
+            EmailTemplateEngine.buildOrderConfirmationEmail(
+                fullName = user.fullName,
+                recipientEmail = user.email,
+                orderNumber = orderNum,
+                totalFormatted = totalFormatted,
+                itemsSummary = summary,
+                paymentBrand = paymentBrand,
+                last4 = paymentLast4,
+                shippingAddress = cleanAddress
+            )
+        )
+        firestoreSecurity?.syncOrderSnapshot(
+            orderNumber = orderNum,
+            totalAmount = total,
+            currencyCode = settings.currencyCode,
+            status = order.status,
+            approvalStatus = order.approvalStatus
+        )
+
         if (settings.pushShipmentsEnabled) {
             notifications.sendShipmentNotification(
                 title = "Order $orderNum Authorized",
-                body = "Paid $${"%.2f".format(total)} via $paymentBrand •••• $paymentLast4 (+$earnedPoints pts)."
+                body = "Paid $totalFormatted via $paymentBrand •••• $paymentLast4 (+$earnedPoints pts)."
             )
         }
         return Result.success(order)
@@ -1193,6 +1348,22 @@ class VerveRepository(
         )
 
         val settings = settingsFlow.first()
+        if (nextStage.stage in setOf("OUT_FOR_DELIVERY", "DELIVERED")) {
+            val owner = userDao.getUserById(order.userId)
+            if (owner != null) {
+                dispatchEmail(
+                    owner.id,
+                    EmailTemplateEngine.buildOrderArrivalEmail(
+                        fullName = owner.fullName,
+                        recipientEmail = owner.email,
+                        orderNumber = orderNumber,
+                        stageTitle = nextStage.title,
+                        location = nextStage.location,
+                        itemsSummary = order.itemsSummary
+                    )
+                )
+            }
+        }
         if (settings.pushShipmentsEnabled) {
             notifications.sendShipmentNotification(
                 title = "Shipment $orderNumber: ${nextStage.title}",
@@ -1241,11 +1412,94 @@ class VerveRepository(
         val cleanEmail = email.trim().lowercase()
         val user = userDao.getUserByEmail(cleanEmail)
             ?: return AuthResult.Error("No Verve account found for $cleanEmail")
-        if (!verifyPassword(password, user.passwordHash)) {
-            return AuthResult.Error("Incorrect password. Please try again.")
+        val now = System.currentTimeMillis()
+        if (user.accountLocked || user.lockedUntil > now) {
+            return AuthResult.Error("Account locked by Verve Fraud Shield. Verify account ownership via Google Sign-In or OTP.")
         }
+        if (!verifyPassword(password, user.passwordHash)) {
+            val attempts = user.failedLoginAttempts + 1
+            val assessment = FraudDetectionEngine.evaluateLoginFailure(attempts)
+            val lockUntil = if (assessment.shouldLockAccount) now + FraudDetectionEngine.LOCKOUT_DURATION_MS else 0L
+            userDao.updateSecurityState(
+                userId = user.id,
+                attempts = attempts,
+                lockedUntil = lockUntil,
+                accountLocked = assessment.shouldLockAccount,
+                riskScore = assessment.riskScore
+            )
+            recordSecurityEvent(
+                userId = user.id,
+                eventType = assessment.eventType,
+                severity = assessment.severity,
+                riskScore = assessment.riskScore,
+                summary = assessment.summary,
+                resolved = false
+            )
+            if (assessment.shouldLockAccount || attempts >= 3) {
+                dispatchEmail(
+                    user.id,
+                    EmailTemplateEngine.buildFraudAlertEmail(
+                        fullName = user.fullName,
+                        recipientEmail = user.email,
+                        reason = assessment.summary,
+                        riskScore = assessment.riskScore,
+                        deviceFingerprint = deviceFingerprint,
+                        accountLocked = assessment.shouldLockAccount
+                    )
+                )
+            }
+            return AuthResult.Error(
+                if (assessment.shouldLockAccount) {
+                    "Too many failed attempts. Account locked for 15 minutes and a Fraud Alert email was sent."
+                } else {
+                    "Incorrect password ($attempts/${FraudDetectionEngine.MAX_FAILED_LOGIN_ATTEMPTS} attempts before lock)."
+                }
+            )
+        }
+
+        val deviceChanged = !user.trustedDeviceFingerprint.isNullOrBlank() &&
+            user.trustedDeviceFingerprint != deviceFingerprint
+        userDao.updateSecurityState(
+            userId = user.id,
+            attempts = 0,
+            lockedUntil = 0L,
+            accountLocked = false,
+            riskScore = if (deviceChanged) 40 else 5
+        )
         prefs.setLoggedInUserId(user.id)
-        return AuthResult.Success(user)
+
+        val refreshed = userDao.getUserById(user.id) ?: user
+        dispatchEmail(
+            refreshed.id,
+            EmailTemplateEngine.buildSigninEmail(
+                fullName = refreshed.fullName,
+                recipientEmail = refreshed.email,
+                deviceFingerprint = deviceFingerprint,
+                ownershipVerified = refreshed.ownershipVerified && !deviceChanged
+            )
+        )
+        recordSecurityEvent(
+            userId = refreshed.id,
+            eventType = if (deviceChanged) "UNRECOGNIZED_DEVICE" else "SIGNIN_VERIFIED",
+            severity = if (deviceChanged) "MEDIUM" else "LOW",
+            riskScore = if (deviceChanged) 45 else 5,
+            summary = if (deviceChanged) {
+                "Sign-in from unrecognized device (${deviceFingerprint.take(12)}); OTP verification suggested."
+            } else {
+                "Password sign-in verified on trusted device."
+            },
+            resolved = !deviceChanged
+        )
+        var otpCode: String? = null
+        if (deviceChanged) {
+            otpCode = issueOtpChallenge(refreshed, "DEVICE_CHALLENGE", "New Device Ownership Verification")
+        }
+        return AuthResult.Success(
+            user = refreshed,
+            requiresOwnershipOtp = deviceChanged,
+            demoOtpCode = otpCode,
+            challengeReason = if (deviceChanged) "Unrecognized device detected — enter 6-digit code sent to ${refreshed.email}" else null
+        )
     }
 
     suspend fun signUp(
@@ -1287,7 +1541,10 @@ class VerveRepository(
             acceptedTermsVersion = LegalPolicies.TERMS_VERSION,
             acceptedPrivacyVersion = LegalPolicies.PRIVACY_VERSION,
             consentAcceptedAt = now,
-            marketingOptIn = marketingOptIn
+            marketingOptIn = marketingOptIn,
+            emailVerified = false,
+            ownershipVerified = false,
+            trustedDeviceFingerprint = deviceFingerprint
         )
         userDao.upsertUser(newUser)
         auditLogDao.insert(
@@ -1305,7 +1562,353 @@ class VerveRepository(
             newUser
         }
         prefs.setLoggedInUserId(finalUser.id)
-        return AuthResult.Success(finalUser)
+        dispatchEmail(
+            finalUser.id,
+            EmailTemplateEngine.buildSignupEmail(
+                fullName = finalUser.fullName,
+                recipientEmail = finalUser.email,
+                isMerchant = registerAsMerchant,
+                storeName = storeName.trim().ifBlank { null },
+                ownershipVerified = false
+            )
+        )
+        val otpCode = issueOtpChallenge(finalUser, "SIGNUP_OWNERSHIP", "Email Ownership Verification")
+        recordSecurityEvent(
+            userId = finalUser.id,
+            eventType = "OTP_CHALLENGE",
+            severity = "LOW",
+            riskScore = 15,
+            summary = "New account created; 6-digit ownership OTP sent to ${finalUser.email}.",
+            resolved = false
+        )
+        return AuthResult.Success(
+            user = finalUser,
+            requiresOwnershipOtp = true,
+            demoOtpCode = otpCode,
+            challengeReason = "Enter the 6-digit code sent to ${finalUser.email} to confirm ownership."
+        )
+    }
+
+    suspend fun authenticateWithGoogle(
+        identity: VerifiedGoogleIdentity,
+        isSignUpMode: Boolean,
+        acceptedLegal: Boolean = true,
+        registerAsMerchant: Boolean = false,
+        storeName: String = "",
+        marketingOptIn: Boolean = false
+    ): AuthResult {
+        val cleanEmail = identity.email.trim().lowercase()
+        if (!cleanEmail.contains("@")) {
+            return AuthResult.Error("Invalid Google email returned by identity provider")
+        }
+        val existing = userDao.getUserByEmail(cleanEmail)
+        val now = System.currentTimeMillis()
+
+        if (existing != null) {
+            val assessment = FraudDetectionEngine.evaluateGoogleOwnership(
+                existingGoogleSubjectId = existing.googleSubjectId,
+                incomingGoogleSubjectId = identity.googleSubjectId,
+                emailVerified = identity.emailVerified,
+                trustedDeviceFingerprint = existing.trustedDeviceFingerprint,
+                currentDeviceFingerprint = deviceFingerprint
+            )
+            if (!identity.emailVerified || assessment.eventType == "GOOGLE_SUB_MISMATCH") {
+                userDao.updateSecurityState(
+                    userId = existing.id,
+                    attempts = existing.failedLoginAttempts,
+                    lockedUntil = if (assessment.shouldLockAccount) now + FraudDetectionEngine.LOCKOUT_DURATION_MS else existing.lockedUntil,
+                    accountLocked = assessment.shouldLockAccount || existing.accountLocked,
+                    riskScore = assessment.riskScore
+                )
+                recordSecurityEvent(
+                    userId = existing.id,
+                    eventType = assessment.eventType,
+                    severity = assessment.severity,
+                    riskScore = assessment.riskScore,
+                    summary = assessment.summary,
+                    resolved = false
+                )
+                dispatchEmail(
+                    existing.id,
+                    EmailTemplateEngine.buildFraudAlertEmail(
+                        fullName = existing.fullName,
+                        recipientEmail = existing.email,
+                        reason = assessment.summary,
+                        riskScore = assessment.riskScore,
+                        deviceFingerprint = deviceFingerprint,
+                        accountLocked = assessment.shouldLockAccount
+                    )
+                )
+                return AuthResult.Error("Security block: ${assessment.summary}")
+            }
+
+            if (existing.accountLocked || existing.lockedUntil > now) {
+                return AuthResult.Error("This account is locked by Fraud Shield. Complete ownership OTP verification to unlock.")
+            }
+
+            val needOtp = assessment.requiresOtpChallenge || !existing.ownershipVerified
+            userDao.markOwnershipVerified(
+                userId = existing.id,
+                verified = !needOtp,
+                emailVerified = identity.emailVerified,
+                deviceFingerprint = if (!needOtp) deviceFingerprint else existing.trustedDeviceFingerprint,
+                googleSubjectId = identity.googleSubjectId
+            )
+            prefs.setLoggedInUserId(existing.id)
+            val updated = userDao.getUserById(existing.id) ?: existing
+            dispatchEmail(
+                updated.id,
+                EmailTemplateEngine.buildSigninEmail(
+                    fullName = updated.fullName,
+                    recipientEmail = updated.email,
+                    deviceFingerprint = deviceFingerprint,
+                    ownershipVerified = !needOtp
+                )
+            )
+            recordSecurityEvent(
+                userId = updated.id,
+                eventType = assessment.eventType,
+                severity = assessment.severity,
+                riskScore = assessment.riskScore,
+                summary = assessment.summary,
+                resolved = !needOtp
+            )
+            firestoreSecurity?.syncSecurityProfile(
+                email = updated.email,
+                googleSubjectId = identity.googleSubjectId,
+                emailVerified = identity.emailVerified,
+                ownershipVerified = !needOtp,
+                deviceFingerprint = deviceFingerprint,
+                termsVersion = updated.acceptedTermsVersion,
+                privacyVersion = updated.acceptedPrivacyVersion,
+                fraudRiskScore = assessment.riskScore,
+                accountLocked = false
+            )
+            val otp = if (needOtp) issueOtpChallenge(updated, "DEVICE_CHALLENGE", "Google Account Ownership Verification") else null
+            return AuthResult.Success(
+                user = updated,
+                requiresOwnershipOtp = needOtp,
+                demoOtpCode = otp,
+                challengeReason = if (needOtp) assessment.summary else null
+            )
+        } else {
+            if (isSignUpMode && !acceptedLegal) {
+                return AuthResult.Error("Please accept the Privacy Policy and Terms of Service before Google Sign-Up")
+            }
+            if (!identity.emailVerified) {
+                return AuthResult.Error("Your Google email must be verified before creating a Verve account.")
+            }
+            val cleanStore = storeName.trim()
+            if (isSignUpMode && registerAsMerchant && cleanStore.length < 3) {
+                return AuthResult.Error("Enter a store name (at least 3 characters)")
+            }
+            val newUser = UserEntity(
+                id = "usr_${UUID.randomUUID().toString().take(8)}",
+                fullName = identity.displayName.ifBlank { cleanEmail.substringBefore("@") },
+                email = cleanEmail,
+                passwordHash = hashPassword(UUID.randomUUID().toString()),
+                role = if (isSignUpMode && registerAsMerchant) "MERCHANT" else "CUSTOMER",
+                tier = if (isSignUpMode && registerAsMerchant) "STARTER STORE" else "VERVE MEMBER",
+                loyaltyPoints = 250,
+                acceptedTermsVersion = LegalPolicies.TERMS_VERSION,
+                acceptedPrivacyVersion = LegalPolicies.PRIVACY_VERSION,
+                consentAcceptedAt = now,
+                marketingOptIn = marketingOptIn,
+                googleSubjectId = identity.googleSubjectId,
+                emailVerified = true,
+                ownershipVerified = false,
+                trustedDeviceFingerprint = deviceFingerprint
+            )
+            userDao.upsertUser(newUser)
+            val finalUser = if (isSignUpMode && registerAsMerchant) {
+                val tenant = provisionInitialTenantForUser(newUser, cleanStore)
+                userDao.getUserById(newUser.id) ?: newUser.copy(tenantId = tenant.id)
+            } else {
+                newUser
+            }
+            prefs.setLoggedInUserId(finalUser.id)
+            dispatchEmail(
+                finalUser.id,
+                EmailTemplateEngine.buildSignupEmail(
+                    fullName = finalUser.fullName,
+                    recipientEmail = finalUser.email,
+                    isMerchant = isSignUpMode && registerAsMerchant,
+                    storeName = cleanStore.ifBlank { null },
+                    ownershipVerified = false
+                )
+            )
+            val otp = issueOtpChallenge(finalUser, "SIGNUP_OWNERSHIP", "Google Account Ownership Verification")
+            recordSecurityEvent(
+                userId = finalUser.id,
+                eventType = "OTP_CHALLENGE",
+                severity = "LOW",
+                riskScore = 10,
+                summary = "Google Sign-Up linked subject ${identity.googleSubjectId.take(10)}; OTP ownership verification issued.",
+                resolved = false
+            )
+            firestoreSecurity?.syncSecurityProfile(
+                email = finalUser.email,
+                googleSubjectId = identity.googleSubjectId,
+                emailVerified = true,
+                ownershipVerified = false,
+                deviceFingerprint = deviceFingerprint,
+                termsVersion = finalUser.acceptedTermsVersion,
+                privacyVersion = finalUser.acceptedPrivacyVersion,
+                fraudRiskScore = 0,
+                accountLocked = false
+            )
+            return AuthResult.Success(
+                user = finalUser,
+                requiresOwnershipOtp = true,
+                demoOtpCode = otp,
+                challengeReason = "Confirm Google account ownership with the 6-digit code sent to ${finalUser.email}"
+            )
+        }
+    }
+
+    private suspend fun issueOtpChallenge(user: UserEntity, purpose: String, purposeLabel: String): String {
+        val code = FraudDetectionEngine.generateSecureOtp()
+        val salt = FraudDetectionEngine.generateSaltHex()
+        val hash = FraudDetectionEngine.hashOtp(user.email, code, salt)
+        val now = System.currentTimeMillis()
+        otpChallengeDao.upsertChallenge(
+            OtpChallengeEntity(
+                email = user.email.trim().lowercase(),
+                purpose = purpose,
+                codeHash = hash,
+                salt = salt,
+                expiresAt = now + FraudDetectionEngine.OTP_TTL_MS,
+                attempts = 0,
+                maxAttempts = FraudDetectionEngine.MAX_FAILED_OTP_ATTEMPTS,
+                createdAt = now
+            )
+        )
+        dispatchEmail(
+            user.id,
+            EmailTemplateEngine.buildOtpEmail(
+                fullName = user.fullName,
+                recipientEmail = user.email,
+                otpCode = code,
+                purposeLabel = purposeLabel
+            )
+        )
+        notifications.sendShipmentNotification(
+            title = "Verve Security Code: $code",
+            body = "Use 6-digit code $code for $purposeLabel (expires in 5m)."
+        )
+        return code
+    }
+
+    suspend fun requestOwnershipOtp(email: String, purpose: String = "SIGNUP_OWNERSHIP"): PasswordResetTokenResult {
+        val cleanEmail = email.trim().lowercase()
+        val user = userDao.getUserByEmail(cleanEmail)
+            ?: return PasswordResetTokenResult(false, message = "No Verve account found for $cleanEmail")
+        val code = issueOtpChallenge(user, purpose, "Account Ownership Verification")
+        return PasswordResetTokenResult(
+            success = true,
+            demoCode = code,
+            message = "6-digit ownership verification code sent to ${user.email}"
+        )
+    }
+
+    suspend fun verifyOwnershipOtp(email: String, code: String): Result<UserEntity> {
+        val cleanEmail = email.trim().lowercase()
+        val user = userDao.getUserByEmail(cleanEmail)
+            ?: return Result.failure(IllegalArgumentException("Account not found"))
+        val challenge = otpChallengeDao.getChallenge(cleanEmail)
+            ?: return Result.failure(IllegalArgumentException("No active verification challenge found. Request a new code."))
+        val now = System.currentTimeMillis()
+        if (now > challenge.expiresAt) {
+            otpChallengeDao.deleteChallenge(cleanEmail)
+            return Result.failure(IllegalArgumentException("Verification code expired. Please request a fresh code."))
+        }
+        val matched = FraudDetectionEngine.verifyOtpConstantTime(
+            email = cleanEmail,
+            candidateCode = code,
+            salt = challenge.salt,
+            expectedHash = challenge.codeHash
+        )
+        if (!matched) {
+            val attempts = challenge.attempts + 1
+            val assessment = FraudDetectionEngine.evaluateOtpFailure(attempts)
+            if (assessment.shouldLockAccount) {
+                otpChallengeDao.deleteChallenge(cleanEmail)
+                userDao.updateSecurityState(
+                    userId = user.id,
+                    attempts = attempts,
+                    lockedUntil = now + FraudDetectionEngine.LOCKOUT_DURATION_MS,
+                    accountLocked = true,
+                    riskScore = assessment.riskScore
+                )
+                dispatchEmail(
+                    user.id,
+                    EmailTemplateEngine.buildFraudAlertEmail(
+                        fullName = user.fullName,
+                        recipientEmail = user.email,
+                        reason = assessment.summary,
+                        riskScore = assessment.riskScore,
+                        deviceFingerprint = deviceFingerprint,
+                        accountLocked = true
+                    )
+                )
+            } else {
+                otpChallengeDao.updateAttempts(cleanEmail, attempts)
+            }
+            recordSecurityEvent(
+                userId = user.id,
+                eventType = assessment.eventType,
+                severity = assessment.severity,
+                riskScore = assessment.riskScore,
+                summary = assessment.summary,
+                resolved = false
+            )
+            return Result.failure(
+                SecurityException(
+                    if (assessment.shouldLockAccount) {
+                        "OTP locked after too many invalid attempts. Account flagged for security review."
+                    } else {
+                        "Incorrect 6-digit code ($attempts/${challenge.maxAttempts} attempts)."
+                    }
+                )
+            )
+        }
+
+        otpChallengeDao.deleteChallenge(cleanEmail)
+        userDao.markOwnershipVerified(
+            userId = user.id,
+            verified = true,
+            emailVerified = true,
+            deviceFingerprint = deviceFingerprint,
+            googleSubjectId = user.googleSubjectId
+        )
+        val verifiedUser = userDao.getUserById(user.id) ?: user.copy(
+            ownershipVerified = true,
+            emailVerified = true,
+            trustedDeviceFingerprint = deviceFingerprint,
+            accountLocked = false,
+            failedLoginAttempts = 0,
+            lockedUntil = 0L
+        )
+        recordSecurityEvent(
+            userId = verifiedUser.id,
+            eventType = "SIGNUP_VERIFIED",
+            severity = "LOW",
+            riskScore = 0,
+            summary = "Account ownership confirmed via 6-digit OTP on device ${deviceFingerprint.take(12)}.",
+            resolved = true
+        )
+        firestoreSecurity?.syncSecurityProfile(
+            email = verifiedUser.email,
+            googleSubjectId = verifiedUser.googleSubjectId ?: verifiedUser.id,
+            emailVerified = true,
+            ownershipVerified = true,
+            deviceFingerprint = deviceFingerprint,
+            termsVersion = verifiedUser.acceptedTermsVersion,
+            privacyVersion = verifiedUser.acceptedPrivacyVersion,
+            fraudRiskScore = 0,
+            accountLocked = false
+        )
+        return Result.success(verifiedUser)
     }
 
     suspend fun acceptLegalConsent(marketingOptIn: Boolean): Result<Unit> {
@@ -1334,12 +1937,7 @@ class VerveRepository(
         val cleanEmail = email.trim().lowercase()
         val user = userDao.getUserByEmail(cleanEmail)
             ?: return PasswordResetTokenResult(false, message = "No account found for $cleanEmail")
-        val code = Random.nextInt(100000, 999999).toString()
-        pendingOtpCodes[user.email] = code
-        notifications.sendShipmentNotification(
-            title = "Verve Security Code: $code",
-            body = "Use verification code $code to reset your Verve account password."
-        )
+        val code = issueOtpChallenge(user, "PASSWORD_RESET", "Password Reset Verification")
         return PasswordResetTokenResult(
             success = true,
             demoCode = code,
@@ -1349,8 +1947,35 @@ class VerveRepository(
 
     suspend fun resetPassword(email: String, code: String, newPassword: String): Result<Unit> {
         val cleanEmail = email.trim().lowercase()
-        val expected = pendingOtpCodes[cleanEmail]
-        if (expected == null || expected != code.trim()) {
+        val user = userDao.getUserByEmail(cleanEmail)
+            ?: return Result.failure(IllegalArgumentException("Account not found"))
+        val challenge = otpChallengeDao.getChallenge(cleanEmail)
+            ?: return Result.failure(IllegalArgumentException("Invalid or expired 6-digit verification code"))
+        val now = System.currentTimeMillis()
+        if (now > challenge.expiresAt) {
+            otpChallengeDao.deleteChallenge(cleanEmail)
+            return Result.failure(IllegalArgumentException("Verification code expired"))
+        }
+        val matched = FraudDetectionEngine.verifyOtpConstantTime(
+            email = cleanEmail,
+            candidateCode = code,
+            salt = challenge.salt,
+            expectedHash = challenge.codeHash
+        )
+        if (!matched) {
+            val attempts = challenge.attempts + 1
+            if (attempts >= challenge.maxAttempts) {
+                otpChallengeDao.deleteChallenge(cleanEmail)
+                userDao.updateSecurityState(
+                    userId = user.id,
+                    attempts = attempts,
+                    lockedUntil = now + FraudDetectionEngine.LOCKOUT_DURATION_MS,
+                    accountLocked = true,
+                    riskScore = 90
+                )
+            } else {
+                otpChallengeDao.updateAttempts(cleanEmail, attempts)
+            }
             return Result.failure(IllegalArgumentException("Invalid or expired 6-digit verification code"))
         }
         if (newPassword.length < 6) {
@@ -1360,7 +1985,87 @@ class VerveRepository(
         if (updated == 0) {
             return Result.failure(IllegalArgumentException("Account not found"))
         }
-        pendingOtpCodes.remove(cleanEmail)
+        userDao.updateSecurityState(user.id, 0, 0L, false, 10)
+        otpChallengeDao.deleteChallenge(cleanEmail)
+        recordSecurityEvent(
+            userId = user.id,
+            eventType = "SIGNIN_VERIFIED",
+            severity = "LOW",
+            riskScore = 10,
+            summary = "Password reset completed with OTP verification.",
+            resolved = true
+        )
+        return Result.success(Unit)
+    }
+
+    suspend fun markEmailRead(emailId: String) {
+        emailOutboxDao.markAsRead(emailId)
+        firestoreSecurity?.markEmailRead(emailId)
+    }
+
+    suspend fun resolveSecurityEvent(eventId: String) {
+        securityEventDao.markResolved(eventId)
+    }
+
+    suspend fun lockCurrentAccountEmergency(): Result<Unit> {
+        val settings = settingsFlow.first()
+        val uid = settings.loggedInUserId ?: return Result.failure(SecurityException("Not signed in"))
+        val user = userDao.getUserById(uid) ?: return Result.failure(SecurityException("User not found"))
+        userDao.updateSecurityState(
+            userId = uid,
+            attempts = user.failedLoginAttempts,
+            lockedUntil = System.currentTimeMillis() + FraudDetectionEngine.LOCKOUT_DURATION_MS,
+            accountLocked = true,
+            riskScore = 95
+        )
+        recordSecurityEvent(
+            userId = uid,
+            eventType = "ACCOUNT_LOCKED",
+            severity = "CRITICAL",
+            riskScore = 95,
+            summary = "User triggered emergency account lock from Verve Security Center.",
+            resolved = false
+        )
+        dispatchEmail(
+            uid,
+            EmailTemplateEngine.buildFraudAlertEmail(
+                fullName = user.fullName,
+                recipientEmail = user.email,
+                reason = "Emergency self-lock activated on device ${deviceFingerprint.take(12)}.",
+                riskScore = 95,
+                deviceFingerprint = deviceFingerprint,
+                accountLocked = true
+            )
+        )
+        return Result.success(Unit)
+    }
+
+    suspend fun adminUnlockUser(targetUserId: String): Result<Unit> {
+        val admin = runCatching { requireAdminActor() }.getOrElse { return Result.failure(it) }
+        val target = userDao.getUserById(targetUserId) ?: return Result.failure(IllegalArgumentException("User not found"))
+        userDao.updateSecurityState(
+            userId = target.id,
+            attempts = 0,
+            lockedUntil = 0L,
+            accountLocked = false,
+            riskScore = 10
+        )
+        auditLogDao.insert(
+            AuditLogEntity(
+                actorUserId = admin.id,
+                action = "FRAUD_LOCK_CLEARED",
+                targetId = target.email,
+                details = "Admin cleared fraud lock for ${target.email}"
+            )
+        )
+        recordSecurityEvent(
+            userId = target.id,
+            eventType = "SIGNIN_VERIFIED",
+            severity = "LOW",
+            riskScore = 10,
+            summary = "Fraud lock cleared by Platform Admin (${admin.email}).",
+            resolved = true
+        )
         return Result.success(Unit)
     }
 
@@ -1386,31 +2091,44 @@ class VerveRepository(
 
     companion object {
         private val secureRandom = SecureRandom()
+        private const val PBKDF2_ITERATIONS = 120_000
 
         fun hashPassword(raw: String): String {
             val salt = ByteArray(16)
             secureRandom.nextBytes(salt)
-            val hash = pbkdf2(raw, salt)
-            return "${salt.toHex()}:${hash.toHex()}"
+            val hash = pbkdf2(raw, salt, PBKDF2_ITERATIONS)
+            return "pbkdf2\$$PBKDF2_ITERATIONS\$${salt.toHex()}\$${hash.toHex()}"
         }
 
         fun verifyPassword(raw: String, stored: String): Boolean {
-            return if (stored.contains(":")) {
-                val parts = stored.split(":")
-                if (parts.size != 2) return false
-                val salt = parts[0].hexToBytes() ?: return false
-                val expected = parts[1].hexToBytes() ?: return false
-                val actual = pbkdf2(raw, salt)
-                MessageDigest.isEqual(expected, actual)
-            } else {
-                val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
-                val legacyHex = digest.joinToString("") { "%02x".format(it) }
-                MessageDigest.isEqual(legacyHex.toByteArray(), stored.toByteArray())
+            return when {
+                stored.startsWith("pbkdf2$") -> {
+                    val parts = stored.split("$")
+                    if (parts.size != 4) return false
+                    val iterations = parts[1].toIntOrNull() ?: return false
+                    val salt = parts[2].hexToBytes() ?: return false
+                    val expected = parts[3].hexToBytes() ?: return false
+                    val actual = pbkdf2(raw, salt, iterations)
+                    MessageDigest.isEqual(expected, actual)
+                }
+                stored.contains(":") -> {
+                    val parts = stored.split(":")
+                    if (parts.size != 2) return false
+                    val salt = parts[0].hexToBytes() ?: return false
+                    val expected = parts[1].hexToBytes() ?: return false
+                    val actual = pbkdf2(raw, salt, 65_536)
+                    MessageDigest.isEqual(expected, actual)
+                }
+                else -> {
+                    val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+                    val legacyHex = digest.joinToString("") { "%02x".format(it) }
+                    MessageDigest.isEqual(legacyHex.toByteArray(), stored.toByteArray())
+                }
             }
         }
 
-        private fun pbkdf2(raw: String, salt: ByteArray): ByteArray {
-            val spec = PBEKeySpec(raw.toCharArray(), salt, 65_536, 256)
+        private fun pbkdf2(raw: String, salt: ByteArray, iterations: Int): ByteArray {
+            val spec = PBEKeySpec(raw.toCharArray(), salt, iterations, 256)
             return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
         }
 
