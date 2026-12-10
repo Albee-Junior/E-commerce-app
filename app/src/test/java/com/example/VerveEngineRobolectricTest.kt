@@ -1,0 +1,277 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.PreferencesManager
+import com.example.data.local.SeedCatalog
+import com.example.data.local.UserActivityEntity
+import com.example.data.local.VerveDatabase
+import com.example.data.remote.CardBrand
+import com.example.data.remote.MobileMoneyInput
+import com.example.data.remote.MobileMoneyProvider
+import com.example.data.remote.StripeCardInput
+import com.example.data.remote.StripePaymentClient
+import com.example.data.remote.TrackingSocketClient
+import com.example.data.repository.AuthResult
+import com.example.data.repository.PaymentMethodType
+import com.example.data.repository.StoragePlan
+import com.example.data.repository.VerveRepository
+import com.example.domain.NotificationHelper
+import com.example.domain.RecommendationEngine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class VerveEngineRobolectricTest {
+
+    private lateinit var context: Context
+    private lateinit var db: VerveDatabase
+    private lateinit var repository: VerveRepository
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        db = Room.inMemoryDatabaseBuilder(context, VerveDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repository = VerveRepository(
+            db = db,
+            prefs = PreferencesManager(context),
+            stripeClient = StripePaymentClient(),
+            socketClient = TrackingSocketClient(),
+            notifications = NotificationHelper(context)
+        )
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun `recommendation engine prioritizes user affinity and complements`() {
+        val activities = listOf(
+            UserActivityEntity(productId = "prod_aura_anc", category = "Audio", actionType = "VIEW", weight = 2),
+            UserActivityEntity(productId = "prod_pulse_buds", category = "Audio", actionType = "FAVORITE", weight = 3)
+        )
+        val ranked = RecommendationEngine.rankPersonalized(
+            products = SeedCatalog.products,
+            activities = activities,
+            cartProductIds = setOf("prod_aura_anc")
+        )
+        assertTrue(ranked.isNotEmpty())
+        assertEquals("Audio", ranked.first().product.category)
+        assertTrue(ranked.first().matchScore in 76..99)
+    }
+
+    @Test
+    fun `stripe and mobile money clients validate inputs and reject malformed payloads`() = runTest {
+        val client = StripePaymentClient()
+        assertEquals(CardBrand.VISA, client.detectBrand("4242424242424242"))
+        assertEquals(CardBrand.MASTERCARD, client.detectBrand("5555555555554444"))
+        assertEquals(CardBrand.AMEX, client.detectBrand("378282246310005"))
+        assertTrue(client.isValidLuhn("4242424242424242"))
+        assertFalse(client.isValidLuhn("4242424242424241"))
+
+        val stripeResult = client.confirmPaymentIntent(
+            amountUsd = 349.0,
+            input = StripeCardInput("Alex Morgan", "4242 4242 4242 4242", "12/28", "424"),
+            useSavedCard = false
+        )
+        assertTrue(stripeResult.success)
+        assertEquals("4242", stripeResult.last4)
+
+        val badMomo = client.authorizeMobileMoney(
+            amountUsd = 100.0,
+            input = MobileMoneyInput(MobileMoneyProvider.MTN_MOMO, "123", "1")
+        )
+        assertFalse(badMomo.success)
+
+        val goodMomo = client.authorizeMobileMoney(
+            amountUsd = 100.0,
+            input = MobileMoneyInput(MobileMoneyProvider.MTN_MOMO, "024 882 9910", "2468")
+        )
+        assertTrue(goodMomo.success)
+        assertEquals("9910", goodMomo.maskedPhoneLast4)
+        assertTrue(goodMomo.referenceId.startsWith("momo_"))
+    }
+
+    @Test
+    fun `auth signup login password reset mobile money checkout and admin approval flow`() = runTest {
+        repository.ensureSeeded()
+
+        val signUp = repository.signUp("Jordan Lee", "jordan@verve.shop", "Secure99!")
+        assertTrue(signUp is AuthResult.Success)
+        val login = repository.login("jordan@verve.shop", "Secure99!")
+        assertTrue(login is AuthResult.Success)
+
+        val tokenRes = repository.requestPasswordReset("jordan@verve.shop")
+        assertTrue(tokenRes.success)
+        val resetRes = repository.resetPassword("jordan@verve.shop", tokenRes.demoCode!!, "NewPass2026!")
+        assertTrue(resetRes.isSuccess)
+        assertTrue(repository.login("jordan@verve.shop", "NewPass2026!") is AuthResult.Success)
+
+        // Add item and checkout via Mobile Money
+        val aura = SeedCatalog.products.first { it.id == "prod_aura_anc" }
+        repository.addToCart(aura, "Obsidian", "One Size", 1)
+
+        val orderResult = repository.placeOrder(
+            shippingAddress = "418 Mercer St, New York, NY 10013",
+            deliverySpeed = "Express Air",
+            promoCode = "VERVE15",
+            paymentMethod = PaymentMethodType.MOBILE_MONEY,
+            cardInput = StripeCardInput("", "", "", ""),
+            useSavedCard = false,
+            mobileMoneyInput = MobileMoneyInput(MobileMoneyProvider.MTN_MOMO, "024 882 9910", "2468")
+        )
+        assertTrue(orderResult.isSuccess)
+        val order = orderResult.getOrThrow()
+        assertEquals("PENDING_APPROVAL", order.approvalStatus)
+        assertEquals("MTN MoMo", order.paymentBrand)
+        assertEquals(296.65, order.totalAmount, 0.01)
+
+        // Cannot advance shipment before Admin approval
+        assertEquals("Awaiting admin transaction approval", repository.advanceShipmentStage(order.orderNumber))
+
+        // Admin logs in, approves, and later refunds
+        assertTrue(repository.login("admin@verve.shop", "VerveAdmin2026!") is AuthResult.Success)
+        val approved = repository.approveTransaction(order.orderNumber)
+        assertTrue(approved.isSuccess)
+        assertEquals("APPROVED", approved.getOrThrow().approvalStatus)
+        assertEquals("PACKED", approved.getOrThrow().status)
+
+        val refunded = repository.refundTransaction(order.orderNumber, "Damaged box")
+        assertTrue(refunded.isSuccess)
+        assertEquals("REFUNDED", refunded.getOrThrow().approvalStatus)
+    }
+
+    @Test
+    fun `multi tenant merchant onboarding starter inventory quota cap and storage subscription upgrade`() = runTest {
+        repository.ensureSeeded()
+        val merchantRes = repository.signUp(
+            fullName = "Kai Tanaka",
+            email = "kai@studiok.shop",
+            password = "MerchantPass99!",
+            registerAsMerchant = true,
+            storeName = "Atelier Kai"
+        )
+        assertTrue(merchantRes is AuthResult.Success)
+        val merchant = (merchantRes as AuthResult.Success).user
+        assertEquals("MERCHANT", merchant.role)
+        val tenantId = merchant.tenantId!!
+
+        // Starter store starts with 2 SKUs / 18 units (limit: 5 SKUs / 50 units)
+        val initialProducts = db.productDao().getProductsForTenant(tenantId)
+        assertEquals(2, initialProducts.size)
+
+        // Add 3 more SKUs -> reaches Starter 5-SKU cap
+        for (i in 3..5) {
+            val res = repository.addMerchantProduct(tenantId, "Kai Lamp $i", "Home Tech", 99.0, 4, "Minimal lamp")
+            assertTrue(res.isSuccess)
+        }
+
+        // 6th SKU must be blocked by Starter storage quota
+        val quotaBlocked = repository.addMerchantProduct(tenantId, "Overflow Item", "Audio", 59.0, 2, "Should fail")
+        assertTrue(quotaBlocked.isFailure)
+
+        // Upgrade via Mobile Money subscription to Growth Pro (25 SKUs / 500 units)
+        val subRes = repository.subscribeTenantStorage(
+            tenantId = tenantId,
+            plan = StoragePlan.PRO,
+            paymentMethod = PaymentMethodType.MOBILE_MONEY,
+            cardInput = StripeCardInput("", "", "", ""),
+            useSavedCard = false,
+            mobileMoneyInput = MobileMoneyInput(MobileMoneyProvider.TELECEL_CASH, "020 555 1234", "4321")
+        )
+        assertTrue(subRes.isSuccess)
+        assertEquals(25, subRes.getOrThrow().maxSkuSlots)
+
+        // 6th SKU now succeeds
+        val afterUpgrade = repository.addMerchantProduct(tenantId, "Studio Monitor", "Audio", 349.0, 5, "Unlocked")
+        assertTrue(afterUpgrade.isSuccess)
+    }
+
+    @Test
+    fun `security audit poc checks prevent rbac bypass cross tenant idor double refund and json injection`() = runTest {
+        repository.ensureSeeded()
+
+        // PoC 1: Self-signup cannot create an ADMIN account
+        val signup = repository.signUp("Attacker", "attacker@evil.test", "Attack2026!", registerAsMerchant = false)
+        assertTrue(signup is AuthResult.Success)
+        assertNotEquals("ADMIN", (signup as AuthResult.Success).user.role)
+        assertEquals("CUSTOMER", signup.user.role)
+
+        // PoC 2: Non-admin (Customer / Merchant) calling admin endpoints fails with SecurityException
+        val unauthApprove = repository.approveTransaction("VRV-88509")
+        assertTrue(unauthApprove.isFailure)
+        assertTrue(unauthApprove.exceptionOrNull() is SecurityException)
+
+        val unauthRefund = repository.refundTransaction("VRV-88412", "Free refund exploit")
+        assertTrue(unauthRefund.isFailure)
+        assertTrue(unauthRefund.exceptionOrNull() is SecurityException)
+
+        val unauthSuspend = repository.setTenantStatus("tenant_studio_kuro", "SUSPENDED")
+        assertTrue(unauthSuspend.isFailure)
+        assertTrue(unauthSuspend.exceptionOrNull() is SecurityException)
+
+        // PoC 3: Cross-tenant IDOR attack (Merchant A attempting to add/restock SKU in Merchant B's tenant)
+        repository.signUp("Rival Merchant", "rival@store.test", "RivalPass99!", registerAsMerchant = true, storeName = "Rival Store")
+        val idorAdd = repository.addMerchantProduct("tenant_studio_kuro", "Malicious SKU", "Audio", 1.0, 1, "IDOR")
+        assertTrue(idorAdd.isFailure)
+        assertTrue(idorAdd.exceptionOrNull() is SecurityException)
+
+        val kuroProd = db.productDao().getProductsForTenant("tenant_studio_kuro").first()
+        val idorRestock = repository.restockMerchantProduct("tenant_studio_kuro", kuroProd.id, 10)
+        assertTrue(idorRestock.isFailure)
+        assertTrue(idorRestock.exceptionOrNull() is SecurityException)
+
+        // PoC 4: Double-refund attack blocked by idempotency guard
+        assertTrue(repository.login("admin@verve.shop", "VerveAdmin2026!") is AuthResult.Success)
+        assertTrue(repository.refundTransaction("VRV-88412", "First valid refund").isSuccess)
+        val secondRefund = repository.refundTransaction("VRV-88412", "Duplicate refund exploit")
+        assertTrue(secondRefund.isFailure)
+
+        // PoC 5: Cart negative quantity clamping & unknown promo cannot produce $0 order
+        val item = SeedCatalog.products.first()
+        repository.addToCart(item, "Obsidian", "One Size", -99)
+        val line = repository.cartItemsFlow.first().first()
+        assertEquals(1, line.cartItem.quantity)
+
+        val tamperedCheckout = repository.placeOrder(
+            shippingAddress = "418 Mercer St, New York, NY 10013",
+            deliverySpeed = "Express Air",
+            promoCode = "FREE100",
+            paymentMethod = PaymentMethodType.STRIPE_CARD,
+            cardInput = StripeCardInput("", "", "", ""),
+            useSavedCard = true,
+            mobileMoneyInput = null
+        )
+        assertTrue(tamperedCheckout.isSuccess)
+        assertEquals(item.price, tamperedCheckout.getOrThrow().totalAmount, 0.01)
+
+        // PoC 6: WebSocket JSON injection & insecure ws:// remote host rejection
+        val socketClient = TrackingSocketClient()
+        val payload = socketClient.buildSupportPayload("VRV-88412", """hello","admin":true,"x":"""")!!
+        val parsed = org.json.JSONObject(payload)
+        assertEquals("support_chat", parsed.getString("type"))
+        assertFalse(parsed.has("admin"))
+
+        socketClient.connect("ws://remote.verve.shop/ws/tracking") {}
+        assertEquals(
+            com.example.data.remote.SocketConnectionState.LOCAL_FALLBACK,
+            socketClient.connectionState.value
+        )
+    }
+}

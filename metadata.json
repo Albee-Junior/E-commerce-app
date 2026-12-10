@@ -1,0 +1,6 @@
+{
+  "name": "Verve",
+  "description": "Sleek luxury-tech e-commerce app with dark mode, personalized recommendations, Stripe checkout, real-time shipment tracking, and live support chat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,120 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String               @id @default(cuid())
+  fullName         String
+  email            String               @unique
+  passwordHash     String
+  role             String               @default("CUSTOMER") // CUSTOMER, MERCHANT, ADMIN
+  tenantId         String?
+  tier             String               @default("VERVE MEMBER")
+  savedAddress     String?
+  defaultCardLast4 String?
+  orders           Order[]
+  ownedTenants     Tenant[]
+  resetTokens      PasswordResetToken[]
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+}
+
+model Tenant {
+  id               String    @id @default(cuid())
+  ownerUserId      String
+  owner            User      @relation(fields: [ownerUserId], references: [id])
+  storeName        String
+  slug             String    @unique
+  subscriptionTier String    @default("STARTER") // STARTER, PRO, ENTERPRISE
+  maxSkuSlots      Int       @default(5)
+  maxUnitCapacity  Int       @default(50)
+  monthlyFeeUsd    Float     @default(0)
+  status           String    @default("ACTIVE") // ACTIVE, SUSPENDED
+  products         Product[]
+  orders           Order[]
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+}
+
+model Product {
+  id            String   @id @default(cuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id])
+  name          String
+  brand         String
+  category      String
+  price         Float
+  originalPrice Float?
+  rating        Float    @default(4.8)
+  stockCount    Int      @default(10)
+  tags          String[]
+  createdAt     DateTime @default(now())
+}
+
+model Order {
+  id                    String           @id @default(cuid())
+  orderNumber           String           @unique
+  userId                String
+  user                  User             @relation(fields: [userId], references: [id])
+  tenantId              String
+  tenant                Tenant           @relation(fields: [tenantId], references: [id])
+  totalAmount           Float
+  status                String           @default("PLACED")
+  approvalStatus        String           @default("PENDING_APPROVAL") // PENDING_APPROVAL, APPROVED, REFUNDED
+  approvedByAdminId     String?
+  refundReason          String?
+  refundedAt            DateTime?
+  paymentMethod         String           @default("STRIPE_CARD") // STRIPE_CARD, MOBILE_MONEY
+  paymentBrand          String           @default("Visa")
+  paymentLast4          String           @default("4242")
+  trackingCode          String
+  stripePaymentIntentId String           @unique
+  shippingAddress       String
+  events                OrderEvent[]
+  messages              SupportMessage[]
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+}
+
+model OrderEvent {
+  id          String   @id @default(cuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id])
+  stage       String
+  title       String
+  location    String
+  description String
+  createdAt   DateTime @default(now())
+}
+
+model SupportMessage {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id])
+  sender    String
+  message   String
+  createdAt DateTime @default(now())
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorUserId String
+  action      String
+  targetId    String
+  details     String
+  createdAt   DateTime @default(now())
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  codeHash  String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+}
