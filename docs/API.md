@@ -167,6 +167,7 @@ Places an order using **Stripe Card** (`STRIPE_CARD`) or **Mobile Money** (`MOBI
 }
 ```
 Allowed `paymentMethod`: `STRIPE_CARD` | `MOBILE_MONEY`.  
+Allowed `currency`: `USD` (default) | `GHS` (Ghanaian Cedis `GH₵`) | `EUR` | `GBP`.  
 Allowed `mobileMoneyProvider`: `MTN_MOMO` | `TELECEL_CASH` | `AIRTELTIGO` | `MPESA`.  
 Valid `promoCode` values: `VERVE15` (15% off), `WELCOME10` (10% off), `LOYAL10` ($10 off when redeeming 500 loyalty points).
 

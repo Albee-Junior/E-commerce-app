@@ -6,9 +6,22 @@ import { VerveThemes } from '../theme/theme';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:4000';
 
-export function CheckoutScreen({ totalCents, orderNumber, onSuccess }: { totalCents: number; orderNumber: string; onSuccess: () => void }) {
+export function CheckoutScreen({
+  totalCents,
+  orderNumber,
+  currency = 'GHS',
+  onSuccess
+}: {
+  totalCents: number;
+  orderNumber: string;
+  currency?: 'USD' | 'GHS' | 'EUR' | 'GBP';
+  onSuccess: () => void;
+}) {
   const { initPaymentSheet, presentPaymentSheet } = useStripe();
   const [loading, setLoading] = useState(false);
+
+  const symbol = currency === 'GHS' ? 'GH₵' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : '$';
+  const rate = currency === 'GHS' ? 15.5 : currency === 'EUR' ? 0.92 : currency === 'GBP' ? 0.79 : 1;
 
   const handleStripeCheckout = async () => {
     setLoading(true);
@@ -16,7 +29,7 @@ export function CheckoutScreen({ totalCents, orderNumber, onSuccess }: { totalCe
       const res = await fetch(`${API_URL}/api/payments/create-intent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amountCents: totalCents, currency: 'usd', orderNumber }),
+        body: JSON.stringify({ amountCents: Math.round(totalCents * rate), currency: currency.toLowerCase(), orderNumber }),
       });
       const { clientSecret } = await res.json();
       await initPaymentSheet({ merchantDisplayName: 'Verve Flagship', paymentIntentClientSecret: clientSecret });
@@ -31,7 +44,9 @@ export function CheckoutScreen({ totalCents, orderNumber, onSuccess }: { totalCe
     <View style={styles.container}>
       <Text style={styles.heading}>Express Stripe Checkout</Text>
       <TouchableOpacity style={styles.cta} onPress={handleStripeCheckout} disabled={loading}>
-        <Text style={styles.ctaText}>{loading ? 'Processing...' : `Pay $${(totalCents / 100).toFixed(2)}`}</Text>
+        <Text style={styles.ctaText}>
+          {loading ? 'Processing...' : `Pay ${symbol}${((totalCents * rate) / 100).toFixed(2)}`}
+        </Text>
       </TouchableOpacity>
     </View>
   );

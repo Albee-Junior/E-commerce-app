@@ -333,7 +333,7 @@ export const MerchantDashboardPage: React.FC = () => {
                 <div className="flex justify-between items-center">
                   <span className="font-extrabold">{plan.title}</span>
                   <span className="font-mono font-bold text-sm">
-                    {plan.monthlyFeeUsd === 0 ? 'Free' : `$${plan.monthlyFeeUsd}/mo`}
+                    {plan.monthlyFeeUsd === 0 ? 'Free' : `${formatMoney(plan.monthlyFeeUsd, settings.currency)}/mo`}
                   </span>
                 </div>
                 <p className="text-xs text-alabaster-muted dark:text-obsidian-muted">{plan.description}</p>

@@ -168,11 +168,11 @@ fun SettingsScreen(
                             Text("Display Currency", style = MaterialTheme.typography.titleMedium)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("USD", "EUR", "GBP").forEach { code ->
+                            listOf("USD", "GHS", "EUR", "GBP").forEach { code ->
                                 FilterChip(
                                     selected = settings.currencyCode == code,
                                     onClick = { onCurrencyChange(code) },
-                                    label = { Text(code) },
+                                    label = { Text(if (code == "GHS") "GHS (₵)" else code) },
                                     modifier = Modifier.testTag("currency_chip_$code")
                                 )
                             }

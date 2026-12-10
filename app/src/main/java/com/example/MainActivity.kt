@@ -454,6 +454,8 @@ fun VerveAppShell(viewModel: VerveViewModel) {
                             ordersCount = orders.size,
                             wishlistCount = wishlistIds.size,
                             isDarkTheme = isDarkTheme,
+                            currencyCode = settings.currencyCode,
+                            onCurrencyChange = viewModel::setCurrency,
                             onToggleTheme = { viewModel.toggleDarkLightMode(isDarkTheme) },
                             onOpenWishlist = { navController.navigate(VerveRoutes.WISHLIST) },
                             onOpenSettings = { navController.navigate(VerveRoutes.SETTINGS) },

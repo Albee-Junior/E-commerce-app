@@ -21,6 +21,7 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
     navigate,
     settings,
     toggleTheme,
+    setCurrency,
     cartCount,
     wishlistIds,
     currentUser,
@@ -123,6 +124,18 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
                 {currentUser.loyaltyPoints} PTS
               </button>
             )}
+
+            <select
+              aria-label="Select currency"
+              value={settings.currency}
+              onChange={(e) => setCurrency(e.target.value as 'USD' | 'GHS' | 'EUR' | 'GBP')}
+              className="min-h-[38px] px-2 rounded-xl border border-alabaster-outline dark:border-obsidian-outline bg-alabaster-surface dark:bg-obsidian-surface text-xs font-mono font-bold focus:outline-none"
+            >
+              <option value="USD">USD ($)</option>
+              <option value="GHS">GHS (₵)</option>
+              <option value="EUR">EUR (€)</option>
+              <option value="GBP">GBP (£)</option>
+            </select>
 
             <button
               type="button"

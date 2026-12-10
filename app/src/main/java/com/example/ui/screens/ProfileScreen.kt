@@ -56,8 +56,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.FilterChip
 import com.example.data.local.UserEntity
 import com.example.ui.components.StatusPill
+import com.example.ui.components.formatCurrency
 import com.example.ui.theme.MonoCodeStyle
 
 @Composable
@@ -66,6 +68,8 @@ fun ProfileScreen(
     ordersCount: Int,
     wishlistCount: Int,
     isDarkTheme: Boolean,
+    currencyCode: String = "USD",
+    onCurrencyChange: (String) -> Unit = {},
     onToggleTheme: () -> Unit,
     onOpenWishlist: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -238,15 +242,41 @@ fun ProfileScreen(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text("Verve Loyalty Points", style = MaterialTheme.typography.titleMedium)
+                            val rewardAmount = formatCurrency(10.0, currencyCode)
                             Text(
-                                text = if (user.loyaltyPoints >= 500) "Use code LOYAL10 in Bag for $10 off"
-                                else "Earn 10 pts per $1 spent (${500 - user.loyaltyPoints} pts to $10 reward)",
+                                text = if (user.loyaltyPoints >= 500) "Use code LOYAL10 in Bag for $rewardAmount off"
+                                else "Earn 10 pts per $1 spent (${500 - user.loyaltyPoints} pts to $rewardAmount reward)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                     StatusPill(label = "${user.loyaltyPoints} PTS", color = MaterialTheme.colorScheme.tertiary)
+                }
+            }
+        }
+
+        // Quick Display Currency Selector (USD, GHS Cedis, EUR, GBP)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Display Currency", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("USD", "GHS", "EUR", "GBP").forEach { code ->
+                            FilterChip(
+                                selected = currencyCode == code,
+                                onClick = { onCurrencyChange(code) },
+                                label = { Text(if (code == "GHS") "GHS (₵)" else code) },
+                                modifier = Modifier.testTag("profile_currency_chip_$code")
+                            )
+                        }
+                    }
                 }
             }
         }

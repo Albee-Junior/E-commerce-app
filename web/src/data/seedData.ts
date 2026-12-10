@@ -94,6 +94,7 @@ export const MOBILE_MONEY_PROVIDERS: {
 
 export const CURRENCY_META: Record<CurrencyCode, { symbol: string; rate: number }> = {
   USD: { symbol: '$', rate: 1.0 },
+  GHS: { symbol: 'GH₵', rate: 15.5 },
   EUR: { symbol: '€', rate: 0.92 },
   GBP: { symbol: '£', rate: 0.79 }
 };

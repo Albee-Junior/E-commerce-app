@@ -356,7 +356,7 @@ fun CartScreen(
                                     leadingIcon = {
                                         Icon(Icons.Filled.Loyalty, contentDescription = null, modifier = Modifier.size(16.dp))
                                     },
-                                    label = { Text("Redeem 500 pts ($10 off) • Balance: $loyaltyPoints pts") },
+                                    label = { Text("Redeem 500 pts (${formatCurrency(10.0, currencyCode)} off) • Balance: $loyaltyPoints pts") },
                                     modifier = Modifier.testTag("cart_redeem_loyalty_chip")
                                 )
                             }

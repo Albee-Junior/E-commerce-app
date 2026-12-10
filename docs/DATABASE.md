@@ -63,7 +63,7 @@ Defined in `/app/src/main/java/com/example/data/local/Entities.kt` and `VerveDao
 - **`orders`**, **`order_timeline`**, **`support_messages`**: Order approval/refund state, payment brand (`Visa`, `MTN MoMo`, etc.), carrier telemetry stages, and concierge messages.
 - **`wishlist`**, **`user_activity`**, **`product_reviews`**: Drives `RecommendationEngine` affinity scoring, Recently Viewed history, and saved items.
 - **`audit_logs`**: Records `TENANT_PROVISIONED`, `SUBSCRIPTION_UPGRADED`, `LEGAL_CONSENT_ACCEPTED`, `TRANSACTION_APPROVED`, `TRANSACTION_REFUNDED`, `TENANT_SUSPENDED`, and `TENANT_ACTIVATED`.
-- **DataStore (`PreferencesManager`)**: Persists `loggedInUserId`, `themeMode` (`DARK` / `LIGHT` / `SYSTEM`), push alert flags, personalized recommendations opt-in, biometric toggle, and currency (`USD`, `EUR`, `GBP`).
+- **DataStore (`PreferencesManager`)**: Persists `loggedInUserId`, `themeMode` (`DARK` / `LIGHT` / `SYSTEM`), push alert flags, personalized recommendations opt-in, biometric toggle, and currency (`USD`, `GHS`, `EUR`, `GBP`).
 
 ---
 

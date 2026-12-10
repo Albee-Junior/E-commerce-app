@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useVerve } from '../context/VerveContext';
 import { ProductCard } from '../components/ProductCard';
+import { formatMoney } from '../data/seedData';
 import { CurrencyCode } from '../types';
 
 export const WishlistPage: React.FC = () => {
@@ -166,8 +167,8 @@ export const ProfilePage: React.FC = () => {
             <p className="font-bold text-sm">Verve Loyalty Points</p>
             <p className="text-xs text-alabaster-muted dark:text-obsidian-muted">
               {currentUser.loyaltyPoints >= 500
-                ? 'Use code LOYAL10 in Bag for $10 off'
-                : `Earn 10 pts per $1 spent (${500 - currentUser.loyaltyPoints} pts to $10 reward)`}
+                ? `Use code LOYAL10 in Bag for ${formatMoney(10, settings.currency)} off`
+                : `Earn 10 pts per $1 spent (${500 - currentUser.loyaltyPoints} pts to ${formatMoney(10, settings.currency)} reward)`}
             </p>
           </div>
         </div>
@@ -364,10 +365,10 @@ export const SettingsPage: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm font-semibold">Display Currency</span>
-          <div className="flex gap-1.5">
-            {(['USD', 'EUR', 'GBP'] as CurrencyCode[]).map((c) => (
+          <div className="flex flex-wrap gap-1.5">
+            {(['USD', 'GHS', 'EUR', 'GBP'] as CurrencyCode[]).map((c) => (
               <button
                 key={c}
                 type="button"
@@ -378,7 +379,7 @@ export const SettingsPage: React.FC = () => {
                     : 'border-alabaster-outline dark:border-obsidian-outline'
                 }`}
               >
-                {c}
+                {c === 'GHS' ? 'GHS (₵)' : c}
               </button>
             ))}
           </div>

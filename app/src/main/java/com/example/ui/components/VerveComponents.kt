@@ -49,6 +49,7 @@ import com.example.ui.theme.MonoPriceStyle
 
 fun formatCurrency(amountUsd: Double, currencyCode: String = "USD"): String {
     val (symbol, factor) = when (currencyCode) {
+        "GHS" -> "GH₵" to 15.5
         "EUR" -> "€" to 0.92
         "GBP" -> "£" to 0.79
         else -> "$" to 1.0

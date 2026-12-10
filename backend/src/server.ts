@@ -393,6 +393,7 @@ const orderCheckoutSchema = z.object({
     .min(1),
   shippingAddress: z.string().trim().min(6).max(240),
   promoCode: z.string().trim().optional().default(''),
+  currency: z.enum(['USD', 'GHS', 'EUR', 'GBP']).optional().default('USD'),
   paymentMethod: z.enum(['STRIPE_CARD', 'MOBILE_MONEY']),
   mobileMoneyProvider: z.enum(['MTN_MOMO', 'TELECEL_CASH', 'AIRTELTIGO', 'MPESA']).optional(),
   mobileMoneyPhoneLast4: z.string().regex(/^\d{4}$/).optional()
@@ -403,7 +404,7 @@ app.post('/api/orders', requireAuth, async (req: AuthenticatedRequest, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid order payload', issues: parsed.error.issues });
   }
-  const { items, shippingAddress, promoCode, paymentMethod, mobileMoneyProvider, mobileMoneyPhoneLast4 } = parsed.data;
+  const { items, shippingAddress, promoCode, currency, paymentMethod, mobileMoneyProvider, mobileMoneyPhoneLast4 } = parsed.data;
   if (paymentMethod === 'MOBILE_MONEY' && (!mobileMoneyProvider || !mobileMoneyPhoneLast4)) {
     return res.status(400).json({ error: 'Mobile Money provider and last 4 digits required' });
   }
@@ -451,9 +452,10 @@ app.post('/api/orders', requireAuth, async (req: AuthenticatedRequest, res) => {
 
       let paymentIntentId = `momo_${crypto.randomBytes(8).toString('hex')}`;
       if (paymentMethod === 'STRIPE_CARD' && stripe) {
+        const rate = currency === 'GHS' ? 15.5 : currency === 'EUR' ? 0.92 : currency === 'GBP' ? 0.79 : 1;
         const intent = await stripe.paymentIntents.create({
-          amount: Math.round(totalAmount * 100),
-          currency: 'usd',
+          amount: Math.round(totalAmount * rate * 100),
+          currency: currency.toLowerCase(),
           automatic_payment_methods: { enabled: true },
           metadata: { orderNumber, userId: req.user!.sub }
         });

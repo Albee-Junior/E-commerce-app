@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INITIAL_PRODUCTS } from '../data/seedData';
+import { formatMoney, INITIAL_PRODUCTS } from '../data/seedData';
 import {
   calculateOrderTotals,
   detectCardBrand,
@@ -55,5 +55,10 @@ describe('Verve Web Commerce & Security Engine', () => {
 
     const fallback = rankPersonalized(INITIAL_PRODUCTS, activities, new Set(), false);
     expect(fallback.every((r) => r.reason === 'Featured Editorial Pick')).toBe(true);
+  });
+
+  it('formats prices in Ghanaian Cedis (GHS)', () => {
+    expect(formatMoney(100, 'GHS')).toBe('GH₵1550.00');
+    expect(formatMoney(10, 'USD')).toBe('$10.00');
   });
 });

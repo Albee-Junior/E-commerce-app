@@ -359,4 +359,10 @@ class VerveEngineRobolectricTest {
         val expectedEarned = (order.totalAmount * 10.0).toInt()
         assertEquals(650 - 500 + expectedEarned, demoAfter.loyaltyPoints)
     }
+
+    @Test
+    fun `currency formatter converts prices to Ghanaian Cedis (GHS)`() {
+        assertEquals("GH₵1550", com.example.ui.components.formatCurrency(100.0, "GHS"))
+        assertEquals("GH₵162.75", com.example.ui.components.formatCurrency(10.5, "GHS"))
+    }
 }

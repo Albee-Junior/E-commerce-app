@@ -186,7 +186,7 @@ export const BagPage: React.FC = () => {
                   }}
                   className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-amber-500/40 bg-amber-500/10 text-amber-500 disabled:opacity-40"
                 >
-                  Redeem 500 pts ($10 off)
+                  Redeem 500 pts ({formatMoney(10, settings.currency)} off)
                 </button>
               )}
               {appliedPromoCode && (
@@ -328,8 +328,8 @@ export const CheckoutPage: React.FC = () => {
             />
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
               {[
-                { name: 'Express Air', sub: 'Free over $200' },
-                { name: 'Same-Day Courier', sub: '$24.00 • Today' },
+                { name: 'Express Air', sub: `Free over ${formatMoney(200, settings.currency)}` },
+                { name: 'Same-Day Courier', sub: `${formatMoney(24, settings.currency)} • Today` },
                 { name: 'Standard Ground', sub: 'Free • 2–3 days' }
               ].map((sp) => (
                 <button

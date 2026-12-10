@@ -4,7 +4,7 @@ export type SubscriptionTier = 'STARTER' | 'PRO' | 'ENTERPRISE';
 export type TenantStatus = 'ACTIVE' | 'SUSPENDED';
 export type ApprovalStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'REFUNDED';
 export type PaymentMethodType = 'STRIPE_CARD' | 'MOBILE_MONEY';
-export type CurrencyCode = 'USD' | 'EUR' | 'GBP';
+export type CurrencyCode = 'USD' | 'GHS' | 'EUR' | 'GBP';
 
 export type MobileMoneyProvider = 'MTN_MOMO' | 'TELECEL_CASH' | 'AIRTELTIGO' | 'MPESA';
 
